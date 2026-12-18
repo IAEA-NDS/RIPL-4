@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Parser for spherical optical model potentials (imodel=0).
 
-Spherical potentials are the most common type in the RIPL library (~461 of 581).
+Spherical potentials are the most common type in the RIPL library (461 of 587).
 This module handles parsing of the full potential specification including
 header, validity ranges, 6 potential components, and Coulomb parameters.
 """
@@ -355,15 +355,21 @@ def parse_coulomb_parameters(lines_iter: Iterator[str]) -> List[CoulombParameter
     Returns:
         List of CoulombParameters (one per energy range)
     """
-    # First line: jcoul (number of Coulomb energy ranges)
-    jcoul_line = read_text_line(lines_iter)
-    jcoul = int(jcoul_line.strip())
+    # The count normally precedes the rows. In the 2026 optical file,
+    # reference 5420 starts directly with its single Coulomb range.
+    first_line = read_text_line(lines_iter)
+    try:
+        jcoul = int(first_line.strip())
+    except ValueError:
+        row = read_floats_from_line(first_line)
+        if len(row) != 8:
+            raise
+        rows = [row]
+    else:
+        rows = [read_floats_from_line(next(lines_iter)) for _ in range(jcoul)]
 
     coulomb_list = []
-    for _ in range(jcoul):
-        # Each line: ecoul, rcoul0, rcoul, rcoul1, rcoul2, beta, acoul, rcoul3
-        values = read_floats_from_line(next(lines_iter))
-
+    for values in rows:
         # Ensure we have enough values (pad with zeros if needed)
         while len(values) < 8:
             values.append(0.0)

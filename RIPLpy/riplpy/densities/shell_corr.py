@@ -32,6 +32,7 @@ import fortranformat as _ff
 # RIPLpy
 import riplpy.db as _db
 import riplpy.collections as _c
+import riplpy.config as _config
 
 # ========================
 
@@ -47,8 +48,14 @@ db_mk_file_path = _os.path.join("densities", "shellmengoninakajima.dat")
 
 FILE_MS_HEADER = "#     Myers-Swiatecki shell corrections \n#  Z   A El     Shell   Defcor  bet2  bet4\n#               [MeV]    [MeV]\n#========================================== \n"
 FILE_MK_HEADER = ""
-FORTRAN_READ_MS_FORMAT  = '(2i4,1x,a2,2(1x,f8.3),2(1x,f7.3))'
-FORTRAN_WRITE_MS_FORMAT = '(2i4,1x,a2,2(1x,f8.3),2(1x,f7.3))'
+# Columns of shellcor-ms.dat (0-based, end exclusive): Z 0-4, A 4-8, symbol 9-11,
+# shell 11-20, defcor 20-29, bet2 29-35, bet4 35-41. Each deformation is a blank
+# separator plus five characters (for example " -.108"). A seven-character field
+# starting after the separator would run into the next column and swallow the
+# first character of bet4, which is its minus sign. Five characters hold values
+# from -.999 to 9.999; the writer prints asterisks for anything larger.
+FORTRAN_READ_MS_FORMAT  = '(2i4,1x,a2,2(1x,f8.3),2(1x,f5.3))'
+FORTRAN_WRITE_MS_FORMAT = '(2i4,1x,a2,2(1x,f8.3),2(1x,f5.3))'
 FORTRAN_READ_MK_FORMAT  = '(9x,i3,9x,i3,1x,f8.3)'
 FORTRAN_WRITE_MK_FORMAT = '(9x,i3,9x,i3,1x,f8.3)'
 reader_ms = _ff.FortranRecordReader(FORTRAN_READ_MS_FORMAT)
@@ -63,19 +70,31 @@ def read_mk_ascii_file(fpath: str) -> dict:
 
     # Placeholder dictionary
     d = {}
+    unreadable = 0
 
     # Read data from file
-    with open(fpath, 'r', encoding='utf-8', errors='replace') as fp:
-        for i, line in enumerate(fp.readlines()):
+    with _db.open_input(fpath) as fp:
+        for i, line in enumerate(_db.table_lines(fp)):
             # Skip the header line(s)
             if "#" in line[0]:
                 continue
-            data  = reader_mk.read(line)
-            Z       = data[0]
-            A       = data[1]
-            n       = _c.Nuclide(Z=Z, A=A)
-            package = {'n': n, 'shell': float(data[2])}
+            try:
+                # The table gives proton and neutron numbers, both in I3 fields.
+                Z = int(line[9:12])
+                N = int(line[21:24])
+                n = _c.Nuclide(Z=Z, N=N)
+                # The published value extends past F8.3. Keep the fixed-width
+                # interpretation for older integer fields with implied decimals.
+                value = line[25:].strip().upper()
+                shell = (float(value.replace('D', 'E'))
+                         if any(marker in value for marker in '.ED')
+                         else float(_db.read_fortran_record(reader_mk, line)[2]))
+            except (ValueError, TypeError):
+                unreadable += 1
+                continue
+            package = {'n': n, 'shell': shell}
             d[n] = package
+    _db.warn_unreadable_rows(fpath, unreadable)
     return d
 
 
@@ -84,19 +103,23 @@ def read_ms_ascii_file(fpath: str) -> dict:
 
     # Placeholder dictionary
     d = {}
+    unreadable = 0
 
     # Read data from file
-    with open(fpath, 'r', encoding='utf-8', errors='replace') as fp:
-        for i, line in enumerate(fp.readlines()):
+    with _db.open_input(fpath) as fp:
+        for i, line in enumerate(_db.table_lines(fp)):
             # Skip the header line(s)
             if "#" in line[0]:
                 continue
-            data  = reader_ms.read(line)
-            Z       = data[0]
-            A       = data[1]
-            n       = _c.Nuclide(Z=Z, A=A)
+            try:
+                data = _db.read_fortran_record(reader_ms, line)
+                n = _c.Nuclide(Z=data[0], A=data[1])
+            except (ValueError, TypeError):
+                unreadable += 1
+                continue
             package = {'n': n, 'shell': data[3], 'corr': data[4], 'beta2': data[5], 'beta4': data[6]}
             d[n] = package
+    _db.warn_unreadable_rows(fpath, unreadable)
     return d
 
 
@@ -104,7 +127,7 @@ def write_ms_ascii_file(fpath: str, data: dict) -> None:
     """Write a shell correction ASCII file given a filename and a data dictionary. """
 
     # Write data to file
-    with open(fpath, 'w', encoding='utf-8') as fp:
+    with _db.open_output(fpath) as fp:
         # Write header line
         fp.write(FILE_MS_HEADER)
         # Loop over data
@@ -117,14 +140,13 @@ def write_mk_ascii_file(fpath: str, data: dict) -> None:
     """Write a shell correction ASCII file given a filename and a data dictionary. """
 
     # Write data to file
-    with open(fpath, 'w', encoding='utf-8') as fp:
+    with _db.open_output(fpath) as fp:
         # Write header line (empty for MK format)
         fp.write(FILE_MK_HEADER)
-        # Loop over data - use format matching the reader: (9x,i3,9x,i3,1x,f8.3)
+        # Keep the fixed positions of Z and N and preserve the full value.
         for n in data.keys():
             entry = data[n]
-            # Format: 9 spaces, Z (3 chars), 9 spaces, A (3 chars), 1 space, shell (8.3 float)
-            line = f"         {entry.n.Z:3d}         {entry.n.A:3d} {entry.shell:8.3f}"
+            line = f"         {entry.n.Z:3d}         {entry.n.N:3d} {float(entry.shell)!r:>8}"
             fp.write(line+"\n")
 
 
@@ -193,7 +215,9 @@ def load_ms(directory: str = None, file_path: str = None) -> MS_Database:
     if file_path is not None:
         return _db.load(MS_Database, file_path)
     elif directory is not None:
-        file_path = _os.path.join(directory, db_ms_file_path)
+        file_path = _config.resolve_data_file_path(
+            'densities_shellcor_ms', directory=directory
+        )
         return _db.load(MS_Database, file_path)
 
 
@@ -202,5 +226,7 @@ def load_mk(directory: str = None, file_path: str = None) -> MK_Database:
     if file_path is not None:
         return _db.load(MK_Database, file_path)
     elif directory is not None:
-        file_path = _os.path.join(directory, db_mk_file_path)
+        file_path = _config.resolve_data_file_path(
+            'densities_shellcor_mk', directory=directory
+        )
         return _db.load(MK_Database, file_path)

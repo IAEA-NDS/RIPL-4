@@ -7,7 +7,7 @@ for a wide range of target nuclei. Each file is named::
 
     z{Z:03d}a{A:03d}a_talys_alphaomp9real.gnu
 
-and contains a two-line text header summarising the potential parameters
+and contains a two-line text header summarizing the potential parameters
 (``AP``, ``AT``, ``ZP``, ``ZT``, ``JR0``, ``r_rms``, ``lambda``, ``JR``),
 followed by a single floating-point value (the energy-independent
 normalization), and a multi-column tabular section listing the radial
@@ -22,14 +22,16 @@ Example:
     >>> entry = atomki.load_nucleus(Z=26, A=42)
     >>> entry.Z, entry.A
     (26, 42)
-    >>> entry.r[:3], entry.U[:3]
-    ([0.025, 0.05, 0.075], [-179.21216, -179.20035, -179.18067])
+    >>> entry.r[:3], entry.U_real[:3]
+    ([0.025, 0.05, 0.075], [-179.212161, -179.200353, -179.180668])
 """
 
 # Standard library
 import os as _os
 from dataclasses import dataclass as _dataclass, field as _field
 from typing import List as _List, Optional as _Optional
+
+from riplpy.db import open_input as _open_input, table_lines as _table_lines, warn_unreadable_rows as _warn_unreadable_rows
 
 
 # =============================================================================
@@ -44,24 +46,24 @@ class AtomkiAlphaPotential:
         Z: Target atomic number.
         A: Target mass number.
         AP: Projectile mass number (typically 4 for alpha).
-        ZP: Projectile atomic number (typically 2 for alpha).
-        magic: True if the target is flagged as a magic nucleus.
+        ZP: Projectile atomic number (2 for alpha), None when the file does not give it.
+        magic: True if the target is flagged as a magic or semi-magic nucleus.
         JR0: Volume integral JR0 in MeV*fm^3.
         r_rms: Root-mean-square matter radius in fm.
-        lambda_: Normalisation constant (lambda) parsed from line 2.
+        lambda_: Normalization constant (lambda) parsed from line 2.
         JR: Reference volume integral JR in MeV*fm^3.
-        norm: The single floating-point normalisation on line 3.
+        norm: The single floating-point normalization on line 3.
         r: Radial mesh in fm.
         U_real: First potential column (real central potential, MeV).
-        U_aux1: Second potential column.
-        U_aux2: Third potential column (typically U_real + U_aux1).
+        U_aux1: Second potential column, or an empty list for a two-column file.
+        U_aux2: Third potential column (typically U_real + U_aux1), or an empty list.
         path: Source filename on disk.
     """
 
     Z: int
     A: int
     AP: int = 0
-    ZP: int = 0
+    ZP: _Optional[int] = None
     magic: bool = False
     JR0: float = 0.0
     r_rms: float = 0.0
@@ -152,7 +154,7 @@ def _parse_header(line1: str, line2: str) -> dict:
 
     meta['AP'] = int(ap) if ap is not None else 0
     meta['AT'] = int(at) if at is not None else 0
-    meta['ZP'] = int(zp) if zp is not None else 0
+    meta['ZP'] = int(zp) if zp is not None else None
     meta['ZT'] = int(zt) if zt is not None else 0
     meta['magic'] = ('non-magic' not in line1) and ('magic' in line1)
 
@@ -190,33 +192,40 @@ def load_nucleus(Z: int, A: int, directory: _Optional[str] = None) -> AtomkiAlph
             "ATOMKI alpha-OMP file not found for Z={Z}, A={A}: {p}".format(
                 Z=Z, A=A, p=path))
 
-    with open(path, 'r', encoding='utf-8', errors='replace') as fh:
-        lines = fh.readlines()
+    with _open_input(path) as fh:
+        lines = _table_lines(fh)
 
     if len(lines) < 4:
         raise ValueError("ATOMKI file too short: {p}".format(p=path))
 
     meta = _parse_header(lines[0], lines[1])
-    try:
-        norm = float(lines[2].strip())
-    except ValueError:
-        norm = 0.0
+    norm = float(lines[2])
 
     r: _List[float] = []
     U_real: _List[float] = []
     U_aux1: _List[float] = []
     U_aux2: _List[float] = []
+    unreadable = 0
     for raw in lines[3:]:
-        toks = raw.split()
-        if len(toks) < 4:
-            continue
         try:
-            r.append(float(toks[0]))
-            U_real.append(float(toks[1]))
-            U_aux1.append(float(toks[2]))
-            U_aux2.append(float(toks[3]))
+            radius, real, *aux = map(float, raw.split())
         except ValueError:
+            unreadable += 1
             continue
+        if len(aux) not in (0, 2):
+            unreadable += 1
+            continue
+        if r and bool(aux) != bool(U_aux1):
+            raise ValueError(f'ATOMKI file mixes radial column layouts: {path}')
+        r.append(radius)
+        U_real.append(real)
+        if aux:
+            U_aux1.append(aux[0])
+            U_aux2.append(aux[1])
+
+    _warn_unreadable_rows(path, unreadable)
+    if not r:
+        raise ValueError(f'ATOMKI file has no radial data: {path}')
 
     return AtomkiAlphaPotential(
         Z=Z, A=A,

@@ -16,10 +16,12 @@ Attributes:
 """
 
 # OS
+import functools
 import os
-
-# Warnings
+import sys
 import warnings
+
+from riplpy.exceptions import MissingDataWarning, RiplFileNotFoundError
 
 # ========================
 # Path Management
@@ -27,6 +29,7 @@ import warnings
 
 # Internal storage for the RIPL path (set programmatically)
 _ripl_path_override = None
+_ripl_version_override = None
 
 # Common locations to check for RIPL database
 _COMMON_RIPL_LOCATIONS = [
@@ -57,11 +60,11 @@ def _read_config_file() -> str | None:
                     if '=' in line:
                         key, value = line.split('=', 1)
                         if key.strip().upper() == 'RIPL_PATH':
-                            path = value.strip().strip('"').strip("'")
+                            path = os.path.expanduser(value.strip().strip('"').strip("'"))
                             if os.path.isdir(path):
                                 return path
-                    elif os.path.isdir(line):
-                        return line
+                    elif os.path.isdir(os.path.expanduser(line)):
+                        return os.path.expanduser(line)
         except (IOError, OSError):
             pass
     return None
@@ -92,34 +95,109 @@ def _resolve_ripl_path() -> str:
         return _ripl_path_override
 
     # 2. Check environment variable
-    env_path = os.environ.get('RIPL_LOCATION', '')
+    env_path = os.path.expanduser(os.environ.get('RIPL_LOCATION', ''))
     if env_path and os.path.isdir(env_path):
         return env_path
 
-    # 3. Check config file
-    config_path = _read_config_file()
-    if config_path:
-        return config_path
-
-    # 4. Try auto-detection
-    auto_path = _auto_detect_ripl_path()
-    if auto_path:
-        return auto_path
-
-    # Nothing found
-    return ''
+    # 3. Check config file, then 4. try auto-detection
+    path = _read_config_file() or _auto_detect_ripl_path() or ''
+    if env_path and path:
+        warnings.warn(f"RIPL_LOCATION is not a directory: {env_path}. Using {path} instead.",
+                      UserWarning, stacklevel=3)
+    return path
 
 
-def set_path(path: str) -> None:
+def _normalize_version(version: str | int | None) -> str | None:
+    """Normalize an explicit RIPL major version, or return None for auto."""
+    if version is None:
+        return None
+    value = str(version).strip().lower().replace('-', '').replace('_', '')
+    if value in ('', 'auto', 'detect'):
+        return None
+    if value in ('3', 'ripl3', '3.0', 'ripl30'):
+        return 'ripl3'
+    if value in ('4', 'ripl4', '4.0', 'ripl40'):
+        return 'ripl4'
+    raise ValueError("version must be 'auto', 'ripl3', or 'ripl4'")
+
+
+def detect_versions(path: str) -> tuple[str, ...]:
+    """Return the releases whose markers are present in a data tree."""
+    if not path or not os.path.isdir(path):
+        return ()
+    ripl4_markers = (
+        os.path.join('masses', 'mass-ame20.dat'),
+        os.path.join('resonances', 'resonances_L0.dat'),
+        os.path.join('fission', 'empirical-barriers-ripl4.dat'),
+        os.path.join('gamma', 'gdr_parameters_recommended_exp_slo.dat'),
+        os.path.join('gamma', 'gdr_parameters_exp_new',
+                     'gdr_parameters_recommended_exp_slo.dat'),
+    )
+    ripl3_markers = (
+        os.path.join('resonances', 'resonances0.dat'),
+        os.path.join('masses', 'mass-frdm95.dat'),
+        os.path.join('masses', 'mass-hfb14.dat'),
+        os.path.join('densities', 'level-densities-bfmeff.dat'),
+        os.path.join('gamma', 'gdr-parameters-exp.dat'),
+        os.path.join('gamma', 'gdr-parameters-exp-SLO.dat'),
+        os.path.join('gamma', 'gdr-parameters-exp-MLO.dat'),
+        os.path.join('gamma', 'gdr-parameters&errors-exp-SLO.dat'),
+        os.path.join('gamma', 'gdr-parameters&errors-exp-MLO.dat'),
+    )
+    return tuple(
+        version for version, markers in (('ripl4', ripl4_markers), ('ripl3', ripl3_markers))
+        if any(os.path.isfile(os.path.join(path, marker)) for marker in markers)
+    )
+
+
+def detect_version(path: str) -> str | None:
+    """Identify a data tree, preferring RIPL-4 for legacy mixed-tree callers."""
+    return next(iter(detect_versions(path)), None)
+
+
+def check_version(path: str, version: str | int | None) -> None:
+    """Raise ValueError when a tree holds only files of another release."""
+    version = _normalize_version(version)
+    detected = detect_versions(path)
+    if version is not None and detected and version not in detected:
+        raise ValueError(
+            f"{path} holds {detected[0].replace('ripl', 'RIPL-')} files, not "
+            f"{version.replace('ripl', 'RIPL-')}. Omit the version to detect it.")
+
+
+def get_version(directory: str = None) -> str | None:
+    """Return the explicitly selected or detected RIPL major version.
+
+    An explicit selection decides for trees without marker files and for trees
+    that hold both releases. It does not apply to a tree that contradicts it.
+    """
+    root = directory if directory is not None else _resolve_ripl_path()
+    detected = detect_versions(root)
+    if _ripl_version_override is not None and (not detected or _ripl_version_override in detected):
+        return _ripl_version_override
+    return next(iter(detected), None)
+
+
+def set_version(version: str | int | None = 'auto') -> None:
+    """Select ``ripl3``/``ripl4`` explicitly, or reset to automatic detection."""
+    global _ripl_version_override
+    _ripl_version_override = _normalize_version(version)
+
+
+def set_path(path: str, version: str | int | None = 'auto') -> None:
     """Set the RIPL database path programmatically.
 
     This takes highest priority over environment variables and config files.
 
     Args:
-        path: Absolute path to the RIPL database directory
+        path: Path to the RIPL database directory.
+        version: ``'auto'`` (default), ``'ripl3'``, or ``'ripl4'``. Automatic
+            detection uses marker files; explicit selection is useful for
+            partial trees that do not contain a version marker.
 
     Raises:
-        ValueError: If the path does not exist or is not a directory
+        ValueError: If the path does not exist or is not a directory, or if it
+            holds only files of a release other than ``version``
 
     Examples:
         >>> import riplpy
@@ -131,8 +209,11 @@ def set_path(path: str) -> None:
     if not os.path.isdir(path):
         raise ValueError(f"Path does not exist or is not a directory: {path}")
 
+    check_version(path, version)
+
     _ripl_path_override = os.path.abspath(path)
     RIPL_PATH = _ripl_path_override
+    set_version(version)
 
 
 def get_path() -> str:
@@ -152,10 +233,10 @@ def get_path() -> str:
 def resolve_directory(directory: str = None) -> str:
     """Resolve a section loader's ``directory`` argument.
 
-    If ``directory`` is provided it is returned unchanged. Otherwise the
+    An existing ``directory`` is returned unchanged. When it is None, the
     configured RIPL path is used (set_path(), RIPL_LOCATION env var,
     ~/.riplpyrc, or an auto-detected location). This gives every section
-    ``load()`` the same fallback behaviour as ``riplpy.load()``.
+    ``load()`` the same fallback behavior as ``riplpy.load()``.
 
     Args:
         directory: Explicit path, or None to use the configured path.
@@ -164,9 +245,13 @@ def resolve_directory(directory: str = None) -> str:
         The resolved RIPL database directory.
 
     Raises:
+        RiplFileNotFoundError: If the given directory does not exist. Tables
+            missing from an existing directory are tolerated by the loaders.
         ValueError: If no directory is given and no path is configured.
     """
     if directory is not None:
+        if not os.path.isdir(directory):
+            raise RiplFileNotFoundError(f"RIPL directory does not exist: {directory}")
         return directory
     resolved = _resolve_ripl_path()
     if not resolved:
@@ -182,8 +267,9 @@ def resolve_directory(directory: str = None) -> str:
 
 def clear_path() -> None:
     """Clear the programmatically set path, reverting to other sources."""
-    global _ripl_path_override, RIPL_PATH
+    global _ripl_path_override, _ripl_version_override, RIPL_PATH
     _ripl_path_override = None
+    _ripl_version_override = None
     RIPL_PATH = _resolve_ripl_path()
 
 
@@ -202,9 +288,11 @@ def write_config_file(path: str) -> None:
     if not os.path.isdir(path):
         raise ValueError(f"Path does not exist or is not a directory: {path}")
 
-    with open(_CONFIG_FILE, 'w', encoding='utf-8') as f:
-        f.write(f"# RIPLpy configuration file\n")
-        f.write(f"# Generated automatically\n")
+    from riplpy.db import open_output
+
+    with open_output(_CONFIG_FILE, checksum=False) as f:
+        f.write("# RIPLpy configuration file\n")
+        f.write("# Generated automatically\n")
         f.write(f"RIPL_PATH = {path}\n")
 
 
@@ -212,17 +300,6 @@ def write_config_file(path: str) -> None:
 # ========================
 # Resolve the path on module load
 RIPL_PATH = _resolve_ripl_path()
-
-# Only warn if no path could be resolved
-if not RIPL_PATH:
-    warnings.warn(
-        "RIPL database path not configured. Options to set it:\n"
-        "  1. riplpy.set_path('/path/to/RIPL')\n"
-        "  2. Set RIPL_LOCATION environment variable\n"
-        "  3. Create ~/.riplpyrc with: RIPL_PATH = /path/to/RIPL\n"
-        "  4. Install RIPL to a standard location (~/RIPL, /usr/local/share/RIPL)",
-        UserWarning
-    )
 
 # Standardized Relative Paths for ASCII Files
 
@@ -239,6 +316,8 @@ DATA_FILES = {
 
     # Level densities
     'densities': os.path.join('densities', 'data', 'densities.dat'),
+    'densities_shellcor_ms': os.path.join('densities', 'shellcor-ms.dat'),
+    'densities_shellcor_mk': os.path.join('densities', 'shellmengoninakajima.dat'),
     # Note: BSFG (level-densities-bfmeff.dat) and CT (level-densities-ctmeff.dat)
     # are not present in the public RIPL-4 github release. The keys are retained
     # so users with the older full release can still load these databases.
@@ -279,7 +358,7 @@ DATA_FILES = {
     # Gamma section
     # =============
     #
-    # The RIPL-4 github release reorganises the gamma layout substantially.
+    # The RIPL-4 github release reorganizes the gamma layout substantially.
     # Legacy single-file products (e.g. ``gamma/gamma-strength-micro``,
     # ``gamma/gdr-parameters-theor.dat``, and ``gamma/data/...``) are no longer
     # shipped. The keys below point at the new locations; absent legacy keys are
@@ -358,8 +437,15 @@ DATA_FILES = {
     # =====================
 
     # Optical Model Parameters
-    'om_deformations': os.path.join('optical', 'data', 'om-deformations.dat'),
-    'om_parameter_u': os.path.join('optical', 'data', 'om-parameter-u.dat'),
+    'om_deformations': os.path.join('optical', 'om-data', 'om-deformations.dat'),
+    # RIPL-4 ships two versions of these three files; see OPTICAL_FILE_SETS.
+    'om_parameter_u': os.path.join('optical', 'om-summary-2026', 'om-parameter-u.dat'),
+    'om_index': os.path.join('optical', 'om-summary-2026', 'omp-index.txt'),
+    'om_index_by_z': os.path.join('optical', 'om-data', 'om-index-by-Z.txt'),
+    'om_references': os.path.join('optical', 'om-summary-2026', 'references'),
+    'om_mod_potentials_dir': os.path.join('optical', 'om-data', 'mod-potentials'),
+    'om_rop2013': os.path.join('optical', 'om-data', 'ROP2013za.dat'),
+    'om_atomki_dir': os.path.join('optical', 'atomki'),
 
     # Resonances section
     # ==================
@@ -369,7 +455,274 @@ DATA_FILES = {
     'resonances_pwave': os.path.join('resonances', 'resonances_L1.dat'),
 }
 
-def get_data_file_path(key: str, **kwargs) -> str:
+# Canonical filenames by RIPL generation. ``DATA_FILES`` remains the RIPL-4
+# default for source compatibility; this table contains the path differences
+# needed for legacy trees. Candidate selection is centralized here so section
+# modules do not each implement their own version checks.
+RIPL3_DATA_FILES = {
+    'densities_egsm': os.path.join('densities', 'level-densities-egsm.dat'),
+    'densities_egsm_norm': os.path.join('densities', 'level-densities-egsm-norm.dat'),
+    'fission_barriers_empirical': os.path.join('fission', 'empirical-barriers.dat'),
+    'fission_barriers_empirical_new': os.path.join('fission', 'empirical-barriers-new.dat'),
+    'gdr_parameters_exp': os.path.join('gamma', 'gdr-parameters-exp.dat'),
+    'gdr_parameters_exp_mlo': os.path.join('gamma', 'gdr-parameters&errors-exp-MLO.dat'),
+    'gdr_parameters_recommended_exp_slo': os.path.join(
+        'gamma', 'gdr-parameters&errors-exp-SLO.dat'),
+    'gdr_parameters_recommended_exp_smlo': os.path.join(
+        'gamma', 'gdr-parameters&errors-exp-MLO.dat'),
+    'gdr_parameters_errors_exp_slo': os.path.join(
+        'gamma', 'gdr-parameters&errors-exp-SLO.dat'),
+    'gdr_parameters_errors_exp_smlo': os.path.join(
+        'gamma', 'gdr-parameters&errors-exp-MLO.dat'),
+    # Earlier working copies omitted ``&errors`` from these filenames.
+    'gdr_parameters_recommended_exp_slo_plain': os.path.join(
+        'gamma', 'gdr-parameters-exp-SLO.dat'),
+    'gdr_parameters_recommended_exp_smlo_plain': os.path.join(
+        'gamma', 'gdr-parameters-exp-MLO.dat'),
+    # RIPL-3 stores all isotopes for an element in one zNNN file; the RIPL-4
+    # compatibility path above is one file per nucleus.
+    'gsf_data': os.path.join('gamma', 'gamma-strength-micro', 'z{Z:03d}.dat'),
+    'resonances_swave': os.path.join('resonances', 'resonances0.dat'),
+    'resonances_pwave': os.path.join('resonances', 'resonances1.dat'),
+    # The RIPL-3 optical segment stores these files directly in optical/;
+    # RIPL-4 reorganizes them under optical/om-data/ and renames the indexes.
+    'om_deformations': os.path.join('optical', 'om-deformations.dat'),
+    'om_parameter_u': os.path.join('optical', 'om-parameter-u.dat'),
+    'om_index': os.path.join('optical', 'omp-index-RIPL-ID.txt'),
+    'om_index_by_z': os.path.join('optical', 'omp-index-ordered-by-Z.txt'),
+    'om_references': os.path.join('optical', 'references-RIPL-ID.txt'),
+}
+
+# Files of the optical potential library that were published together, in order
+# of preference. An index identifies papers by their number in its own reference
+# list, so the two are never taken from different sets. The om-data potentials
+# are older: they lack 2417, 5417 and 5420 and differ in seven others.
+OPTICAL_FILE_SETS = {
+    'ripl4': (
+        {key: DATA_FILES[key] for key in ('om_index', 'om_references', 'om_parameter_u')},
+        {'om_index': os.path.join('optical', 'om-data', 'om-index.txt'),
+         'om_references': os.path.join('optical', 'om-data', 'om-references.txt'),
+         'om_parameter_u': os.path.join('optical', 'om-data', 'om-parameter-u.dat')},
+    ),
+    'ripl3': (
+        {key: RIPL3_DATA_FILES[key] for key in ('om_index', 'om_references', 'om_parameter_u')},
+    ),
+}
+
+
+def select_optical_files(root: str, releases: tuple) -> dict:
+    """Choose the index, reference list and parameter file of one published set.
+
+    A set with both an index and a reference list is preferred. A file missing
+    from the chosen set is not replaced from another one, so a lookup can fail
+    but cannot return another paper. The parameter file is the exception: each
+    potential in it carries its own citation.
+
+    Args:
+        root: RIPL database directory.
+        releases: Keys of OPTICAL_FILE_SETS in order of preference.
+
+    Returns:
+        Path relative to ``root`` for each key, whether or not the file exists.
+    """
+    sets = [files for release in releases for files in OPTICAL_FILE_SETS[release]]
+    present = [{key for key, path in files.items() if os.path.isfile(os.path.join(root, path))}
+               for files in sets]
+    chosen = max(range(len(sets)), key=lambda i: (
+        {'om_index', 'om_references'} <= present[i], 'om_index' in present[i], len(present[i]), -i))
+    result = dict(sets[chosen])
+    if 'om_parameter_u' not in present[chosen]:
+        result['om_parameter_u'] = next(
+            (files['om_parameter_u'] for files, found in zip(sets, present) if 'om_parameter_u' in found),
+            result['om_parameter_u'])
+    return result
+
+
+# Directories that moved between the legacy and current trees. The values are
+# relative to the RIPL root and are checked in version-preference order.
+RIPL3_DATA_DIRS = {
+    'densities_hfb': (
+        os.path.join('densities', 'level-densities-hfb'),
+        os.path.join('densities', 'total', 'level-densities-hfb'),
+    ),
+    'gamma_gsf': (os.path.join('gamma', 'gamma-strength-micro'),),
+    'fission_hfb_paths': (os.path.join('fission', 'HFB2007'),),
+    'fission_saddle_densities': (os.path.join('fission', 'leveldensities'),),
+    'om_mod_potentials_dir': (os.path.join('optical', 'mod-potentials'),),
+    'om_atomki_dir': (os.path.join('optical', 'atomki'),),
+}
+
+# Tables that a release does not contain. load() leaves them empty when the user
+# chose that release, even if the folder holds the files of the other one.
+ABSENT_TABLES = {
+    'ripl3': {
+        'densities': {'bsk14_comb', 'bskg3_comb', 'qrpabe', 'thfb_comb'},
+        'fission': {'bskg3_barriers', 'd1m_barriers', 'empire_barriers', 'hfbpath_bskg3',
+                    'hfbpath_d1m', 'rmf_axial', 'rmf_triaxial'},
+        'gamma': {'experiment_systematics_slo', 'experiment_systematics_smlo', 'gsf_d1m',
+                  'smlo_e1', 'smlo_m1'},
+        'masses': {'ame20', 'bskg3', 'd1m', 'deformations', 'density_bskg3', 'density_d1m',
+                   'frdm2012', 'hfb27', 'ws4'},
+        'optical': {'rop2013'},
+    },
+    'ripl4': {
+        'densities': {'bsfg', 'ct', 'hfb', 'shellcorr_mk'},
+        'fission': {'hfb_barriers', 'hfbpath_hfb2007'},
+        'gamma': {'legacy_experimental_gdr', 'theory_gdr'},
+        'masses': {'frdm1995', 'hfb14'},
+    },
+}
+
+
+def in_chosen_release(table: str, directory: str = None) -> bool:
+    """Return whether to load a table such as ``'masses.ame20'``.
+
+    False only if the user chose a release that does not contain it.
+    """
+    section, _, name = table.partition('.')
+    return not (release_is_explicit(directory)
+                and name in ABSENT_TABLES[get_version(directory)].get(section, ()))
+
+
+def missing_in_section(module, directory: str = None) -> list:
+    """List the databases of a section module that hold no entries.
+
+    Leaves out the tables that the section skips unless asked and those that
+    the selected release never had.
+    """
+    accessor = getattr(module, 'db', None)
+    if not callable(accessor):
+        return []
+    section = module.__name__.rpartition('.')[2]
+    ignored = set(getattr(module, '_deferred', ()))
+    if get_version(directory) == 'ripl3':
+        ignored |= ABSENT_TABLES['ripl3'].get(section, set())
+    missing = set(accessor._absent)
+    for name in accessor():
+        # Truth rather than length: counting could read a whole table.
+        if not getattr(accessor, name):
+            missing.add(name)
+    return sorted(missing - ignored)
+
+
+def warn_not_loaded(name: str, exc: Exception) -> None:
+    """Warn that a section or table could not be read. Logging alone is not visible."""
+    warnings.warn(f"riplpy.{name} is not completely loaded: {exc}",
+                  MissingDataWarning, stacklevel=3)
+
+
+def warns_if_missing(load):
+    """Make the ``load()`` of a section warn about the databases it left empty.
+
+    riplpy.load() calls the undecorated function and warns once for all sections.
+    """
+    @functools.wraps(load)
+    def wrapper(directory: str = None, *args, **kwargs):
+        load(directory, *args, **kwargs)
+        missing = missing_in_section(sys.modules[load.__module__], directory)
+        if missing:
+            section = load.__module__.rpartition('.')[2]
+            warnings.warn(
+                f"{load.__module__}.load(): {len(missing)} database(s) are empty because their data "
+                f"files were not found (or held no entries) under {resolve_directory(directory)}: "
+                f"{', '.join(f'{section}.{name}' for name in missing)}. "
+                "Lookups in these databases will fail.",
+                MissingDataWarning, stacklevel=2)
+    return wrapper
+
+RIPL4_DATA_DIRS = {
+    'densities_bsk14_comb': (os.path.join('densities', 'total', 'bsk14-comb'),),
+    'densities_bskg3_comb': (os.path.join('densities', 'total', 'bskg3-comb'),),
+    'densities_qrpabe': (os.path.join('densities', 'total', 'qrpabe'),),
+    'densities_thfb_comb': (os.path.join('densities', 'total', 'thfb-comb'),),
+    'gamma_gsf_d1m': (os.path.join('gamma', 'd1m'),),
+    'gamma_smlo_e1': (os.path.join('gamma', 'smlo_E1'),),
+    'gamma_smlo_m1': (os.path.join('gamma', 'smlo_M1'),),
+    'gamma_tlo': (os.path.join('gamma', 'tlo'),),
+    'gamma_psf': (os.path.join('gamma', 'PSFDatabase-v2024.1'),),
+    'fission_hfbpath_bskg3': (os.path.join('fission', 'hfbpath-bskg3'),),
+    'fission_hfbpath_d1m': (os.path.join('fission', 'hfbpath-d1m'),),
+    'fission_nld': (os.path.join('fission', 'nld-fis-bskg3'),),
+    'om_mod_potentials_dir': (os.path.join('optical', 'om-data', 'mod-potentials'),),
+    'om_atomki_dir': (os.path.join('optical', 'atomki'),),
+}
+
+
+def release_is_explicit(directory: str = None) -> bool:
+    """Return whether the release of a tree was chosen by the user and not detected.
+
+    A tree can hold files of both releases. Files of the other release replace
+    absent ones only if the user did not choose a release.
+    """
+    return _ripl_version_override is not None and get_version(directory) == _ripl_version_override
+
+
+def resolve_data_file_path(key: str, directory: str = None, **kwargs) -> str:
+    """Resolve a data-file key against a selected or detected RIPL layout.
+
+    Existing files are preferred. A file of the other release is used only if
+    the release was detected and not chosen. When a data file is absent, the path
+    for the selected version is returned so the exception names the expected file. ``directory`` always takes precedence over the configured root.
+    """
+    if key not in DATA_FILES:
+        raise KeyError(f"Data file key '{key}' not found in configuration.")
+
+    root = directory
+    if root is None:
+        root = _resolve_ripl_path()
+    version = get_version(root)
+    explicit = release_is_explicit(root)
+    if root and key in OPTICAL_FILE_SETS['ripl4'][0]:
+        releases = ('ripl3', 'ripl4') if version == 'ripl3' else ('ripl4', 'ripl3')
+        releases = releases[:1] if explicit else releases
+        return os.path.join(root, select_optical_files(root, releases)[key])
+    candidates = []
+    if version == 'ripl3' and key in RIPL3_DATA_FILES:
+        candidates.append(RIPL3_DATA_FILES[key])
+    candidates.append(DATA_FILES[key])
+    if key in RIPL3_DATA_FILES and RIPL3_DATA_FILES[key] not in candidates:
+        candidates.append(RIPL3_DATA_FILES[key])
+    if explicit:
+        candidates = candidates[:1]
+    candidates = [p.format(**kwargs) if '{' in p else p for p in candidates]
+
+    if root:
+        for relative_path in candidates:
+            full_path = os.path.join(root, relative_path)
+            if os.path.isfile(full_path):
+                return full_path
+        return os.path.join(root, candidates[0])
+    return candidates[0]
+
+
+def resolve_data_dir(key: str, directory: str = None) -> str:
+    """Resolve a version-specific data directory, returning the preferred path.
+
+    This helper returns a deterministic path even when the directory is
+    absent; callers can then report missing data in the same way as file
+    loaders.
+    """
+    root = directory
+    if root is None:
+        root = _resolve_ripl_path()
+    version = get_version(root)
+    ripl3_paths = RIPL3_DATA_DIRS.get(key, ())
+    ripl4_paths = RIPL4_DATA_DIRS.get(key, ())
+    candidates = list(ripl3_paths + ripl4_paths if version == 'ripl3'
+                      else ripl4_paths + ripl3_paths)
+    if release_is_explicit(root):
+        candidates = list(ripl3_paths if version == 'ripl3' else ripl4_paths) or candidates
+    if not candidates:
+        raise KeyError(f"Data directory key '{key}' not found in configuration.")
+    if root:
+        for relative_path in candidates:
+            full_path = os.path.join(root, relative_path)
+            if os.path.isdir(full_path):
+                return full_path
+        return os.path.join(root, candidates[0])
+    return candidates[0]
+
+def get_data_file_path(key: str, directory: str = None, **kwargs) -> str:
     """Constructs the full path to a data file.
 
     Arguments:
@@ -379,19 +732,5 @@ def get_data_file_path(key: str, **kwargs) -> str:
     Returns:
         str: The absolute path to the data file.
     """
-    if key not in DATA_FILES:
-        raise KeyError(f"Data file key '{key}' not found in configuration.")
-    
-    relative_path = DATA_FILES[key]
-    
-    # Format the path if needed
-    if '{' in relative_path:
-        relative_path = relative_path.format(**kwargs)
-        
-    if not RIPL_PATH:
-        # Return relative path if RIPL_PATH is not set, which might still work
-        # if the application is run from a suitable directory.
-        return relative_path
-
-    return os.path.join(RIPL_PATH, relative_path)
+    return resolve_data_file_path(key, directory=directory, **kwargs)
 

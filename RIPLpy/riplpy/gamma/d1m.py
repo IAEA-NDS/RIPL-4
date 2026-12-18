@@ -13,9 +13,10 @@ each separated by a header like::
 For each nucleus we store:
 
 * ``U``     -- the photon-energy grid (column 1)
-* ``fE1``   -- the cold-nucleus strength (the ``U=000`` column)
+* ``fE1`` / ``fM1`` -- the cold-nucleus strength (the first strength column)
 * ``T``     -- the temperature/excitation labels from the per-nucleus header
-* ``fE1_T`` -- the full 2-D array of strengths (rows = E, cols = T-labels)
+* ``fE1_T`` / ``fM1_T`` -- the full 2-D array of strengths (rows = E,
+  cols = temperature/excitation labels)
 
 The ``U`` / ``fE1`` schema matches the legacy ``gamma-strength-micro`` GSF
 reader so existing user code continues to work.
@@ -78,72 +79,83 @@ def _parse_column_labels(line: str) -> list[str]:
     return labels
 
 
-def read_ascii_file(fpath: str) -> dict:
+def read_ascii_file(fpath: str, multipolarity: str = None) -> dict:
     """Read a per-Z D1M file containing multiple nuclei.
 
-    Returns ``{Nuclide: package}`` where each ``package`` carries ``U``,
-    ``fE1``, ``T``, and ``fE1_T``.
+    Returns ``{Nuclide: package}`` with ``fE1`` fields for E1 files and
+    ``fM1`` fields for M1 files.
     """
+    if multipolarity is None:
+        multipolarity = 'm1' if _os.path.basename(fpath).lower().endswith('_m1') else 'e1'
+    multipolarity = multipolarity.lower()
+    if multipolarity not in ('e1', 'm1'):
+        raise ValueError("multipolarity must be 'e1' or 'm1'")
+    strength_field = f'f{multipolarity.upper()}'
     d: dict = {}
-    with open(fpath, 'r', encoding='utf-8', errors='replace') as fp:
-        lines = fp.readlines()
+    with _db.open_input(fpath) as fp:
+        lines = _db.table_lines(fp)
 
     n = None
     pkt = None
     labels: list[str] = []
     awaiting_columns = False
+    unreadable = 0
 
     for raw in lines:
         line = raw.rstrip('\n')
-        if not line.strip():
-            continue
-        zaheader = _parse_zheader(line)
-        if zaheader is not None:
+        if 'Z=' in line:
             # Flush the previous nucleus first
-            if n is not None and pkt is not None:
+            if pkt is not None:
                 d[n] = pkt
+            zaheader = _parse_zheader(line)
+            if zaheader is None:
+                # The rows that follow belong to an unknown nuclide.
+                pkt = None
+                unreadable += 1
+                continue
             Z, A = zaheader
             n = _c.Nuclide(Z=Z, A=A)
-            pkt = {'n': n, 'U': [], 'fE1': [], 'T': [], 'fE1_T': []}
+            pkt = {'n': n, 'U': [], strength_field: [], 'T': [],
+                   f'{strength_field}_T': []}
             awaiting_columns = True
             continue
         if awaiting_columns:
             # The line immediately after a Z/A header is the column header
             labels = _parse_column_labels(line)
-            if pkt is not None:
-                pkt['T'] = labels
+            pkt['T'] = labels
             awaiting_columns = False
             continue
-        if pkt is None:
-            continue
-        parts = line.split()
         try:
-            energy = float(parts[0])
-        except (ValueError, IndexError):
-            continue
-        try:
-            row = [float(x) for x in parts[1:]]
+            energy, *row = map(float, line.split())
         except ValueError:
+            unreadable += 1
+            continue
+        if pkt is None or len(row) != len(labels):
+            unreadable += 1
             continue
         pkt['U'].append(energy)
-        pkt['fE1_T'].append(row)
-        pkt['fE1'].append(row[0] if row else None)
+        pkt[f'{strength_field}_T'].append(row)
+        pkt[strength_field].append(row[0])
 
     # Flush the final nucleus
-    if n is not None and pkt is not None:
+    if pkt is not None:
         d[n] = pkt
+    _db.warn_unreadable_rows(fpath, unreadable)
     return d
 
 
 class Entry(_db.PacketEntry):
-    """A D1M+QRPA microscopic E1 photon strength function entry."""
+    """A D1M+QRPA microscopic E1 or M1 photon strength function entry."""
 
     _field_info = {
-        'n': 'Target nucleus',
+        'n': 'Nuclide whose photon strength is tabulated',
         'U': 'Photon-energy grid [MeV]',
-        'fE1': 'Cold-nucleus (T=0) E1 photon strength function [MeV^-3]',
-        'fE1_T': 'Per-temperature E1 strength rows (rows = U, cols = T) [MeV^-3]',
-        'T': 'Temperature/excitation column labels [MeV]',
+        'fE1': 'E1 photon strength function for an initial state at zero excitation energy [MeV^-3]',
+        'fE1_T': 'E1 strength, one row per photon energy and one column per label in T [MeV^-3]',
+        'fM1': 'M1 photon strength function at zero temperature [MeV^-3]',
+        'fM1_T': 'M1 strength, one row per photon energy and one column per label in T [MeV^-3]',
+        'T': 'Column labels as printed. E1: excitation energy of the initial state, e.g. U=002MeV. '
+             'M1: T=0 and T>0',
     }
 
 
@@ -159,7 +171,16 @@ class Database(_db.NuclideDatabase):
         for n, pkt in data.items():
             self.data[n] = entry_cls(pkt)
 
-    def load_all(self, directory: str) -> None:
+    def load_all(self, directory: str, multipolarity: str = 'e1') -> None:
+        """Load one multipolarity across all per-element files.
+
+        E1 and M1 tables share nuclide keys in the RIPL-4 archive. Keeping
+        the selection explicit prevents a later M1 file from replacing its
+        corresponding E1 entry in the database.
+        """
+        multipolarity = multipolarity.lower()
+        if multipolarity not in ('e1', 'm1'):
+            raise ValueError("multipolarity must be 'e1' or 'm1'")
         db_loc = _layout.resolve_data_dir(directory, *_DIR_CANDIDATES)
         if db_loc is None:
             _logger.warning(
@@ -167,16 +188,21 @@ class Database(_db.NuclideDatabase):
                 f"(looked for {local_data_dir}/ and {local_data_dir}.zip)")
             return
         for fn in sorted(_os.listdir(db_loc)):
+            if not fn.lower().endswith(f'_{multipolarity}'):
+                continue
             fpath = _os.path.join(db_loc, fn)
             if _os.path.isfile(fpath):
                 try:
                     self.load(fpath)
                 except Exception as exc:  # noqa: BLE001
-                    _logger.debug(f"Failed to parse D1M file {fpath}: {exc}")
+                    _db.warn_unreadable_file(fpath, exc)
 
 
 def load(directory: str = None, file_path: str = None) -> Database:
-    """Load and return the D1M+QRPA database (whole directory or one file)."""
+    """Load D1M+QRPA E1 data (whole directory or one file).
+
+    A file named with the ``_m1`` suffix is parsed with ``fM1`` fields.
+    """
     db = Database()
     if file_path is not None:
         db.load(file_path)
@@ -187,8 +213,19 @@ def load(directory: str = None, file_path: str = None) -> Database:
 
 
 def load_all(directory: str = None) -> Database:
-    """Load the whole D1M+QRPA directory."""
-    return load(directory=directory)
+    """Load D1M+QRPA E1 data from the whole directory."""
+    directory = _resolve_directory(directory)
+    db = Database()
+    db.load_all(directory, multipolarity='e1')
+    return db
+
+
+def load_all_multipolarity(multipolarity: str, directory: str = None) -> Database:
+    """Load all D1M+QRPA entries for the requested E1 or M1 multipolarity."""
+    directory = _resolve_directory(directory)
+    db = Database()
+    db.load_all(directory, multipolarity=multipolarity)
+    return db
 
 
 def load_element(Z: int, directory: str = None,
@@ -196,11 +233,14 @@ def load_element(Z: int, directory: str = None,
     """Load D1M data for a single element (E1 or M1)."""
     directory = _resolve_directory(directory)
     db = Database()
+    multipolarity = multipolarity.lower()
+    if multipolarity not in ('e1', 'm1'):
+        raise ValueError("multipolarity must be 'e1' or 'm1'")
     db_loc = _layout.resolve_data_dir(directory, *_DIR_CANDIDATES)
     fpath = (_os.path.join(db_loc, f"z{Z:03d}_{multipolarity.lower()}")
              if db_loc else None)
     if fpath and _os.path.exists(fpath):
         db.load(fpath)
-    else:
+    elif not fpath or not _db.warn_if_published_missing(fpath):
         _logger.warning(f"D1M file not found: {fpath}")
     return db

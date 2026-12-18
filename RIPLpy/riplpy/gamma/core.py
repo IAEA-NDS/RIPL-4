@@ -88,47 +88,6 @@ class Theory_GDR_Parameter(Base_GDR_Parameter):
         'eta': 'Deformation parameter (symmetry axis / perpendicular diameter)',
     }
 
-    # @property
-    # def as_dict(self, ) -> dict:
-    #     """Return the object as a dictionary. """
-    #     return {'n': self.n, 'eta': self.eta, 'E1': self.E1, 'W1': self.W1, 'E2': self.E2, 'W2': self.W2}
-
-    # @property
-    # def as_ascii_string(self, ) -> str:
-    #     """Return values as a string formatted for the ASCII file. """
-    #     # @TODO: Finish proper format
-    #     return f"{self.n.Z:3d} {self.n.A:3d} {self.n.sym} {self.E1} {self.W1} {self.E2} {self.W2}"
-
-    # @property
-    # def as_tuple(self, ) -> tuple:
-    #     """Return the object as a tuple. """
-    #     return tuple(self.n, self.eta, self.E1, self.W1, self.E2, self.W2)
-
-    # @property
-    # def as_list(self, ) -> list:
-    #     """Return the object as a list. """
-    #     return list(self.n, self.eta, self.E1, self.W1, self.E2, self.W2)
-
-    # def as_list(self, sort: bool = False) -> list:
-    #     """Return the dataset as a list of Theory_GDR_Parameter objects. """
-    #     # Attempt to sort
-    #     if sort:
-    #         keys = sorted(self.data.keys())
-    #     else:
-    #         keys = self.data.keys()
-        
-    #     # Placeholder return list
-    #     r = []
-    #     # Loop over data keys and construct list
-    #     for k in keys:
-    #         eta = self.data[k]['eta']
-    #         E1  = self.data[k]['E1']
-    #         W1  = self.data[k]['W1']
-    #         E2  = self.data[k]['E2']
-    #         W2  = self.data[k]['W2']
-    #         r.append(Theory_GDR_Parameter(k, eta, E1, W1, E2, W2))
-    #     return r
-
 
 class Theory_GDR_ParameterMarshaller(object):
     """The marshaller for a Theory_GDR_Parameter object. It can perform conversions of a Theory_GDR_Parameter object to other formats. """
@@ -140,19 +99,21 @@ class Theory_GDR_ParameterMarshaller(object):
 
     @staticmethod
     def to_ascii_string(obj: Theory_GDR_Parameter) -> str:
-        """Return values as a string formatted for the standard ASCII file. """
-        # @TODO: Finish proper format
+        """Return the values separated by spaces, in the column order of the
+        theoretical GDR file but not its column widths. ``from_ascii_string``
+        reads it back.
+        """
         return f"{obj.n.Z:3d} {obj.n.A:3d} {obj.n.sym} {obj.eta} {obj.E1} {obj.W1} {obj.E2} {obj.W2}"
 
     @staticmethod
     def to_tuple(obj: Theory_GDR_Parameter) -> tuple:
         """Return the object as a tuple. """
-        return tuple(obj.n, obj.eta, obj.E1, obj.W1, obj.E2, obj.W2)
+        return (obj.n, obj.eta, obj.E1, obj.W1, obj.E2, obj.W2)
 
     @staticmethod
     def to_list(obj: Theory_GDR_Parameter) -> list:
         """Return the object as a list. """
-        return list(obj.n, obj.eta, obj.E1, obj.W1, obj.E2, obj.W2)
+        return [obj.n, obj.eta, obj.E1, obj.W1, obj.E2, obj.W2]
 
     @staticmethod
     def from_dict(d: dict) -> Theory_GDR_Parameter:
@@ -165,7 +126,7 @@ class Theory_GDR_ParameterMarshaller(object):
         lst = s.split()
         Z   = int(lst[0])
         A   = int(lst[1])
-        eta = lst[3]
+        eta = float(lst[3])
         E1  = float(lst[4])
         W1  = float(lst[5])
         E2  = float(lst[6]) 

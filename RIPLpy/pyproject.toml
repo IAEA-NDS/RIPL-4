@@ -22,6 +22,10 @@ dependencies = [
 # Read statically from riplpy/__init__.py; see [tool.setuptools.dynamic] below.
 dynamic = ["version"]
 
+[project.scripts]
+riplpy = "riplpy.cli:main"
+riplpy-mcp = "riplpy.mcp_server:main"
+
 # Optional features. pandas/numpy are only needed for their respective
 # exporters (Database.to_dataframe / to_numpy and their riplpy.* wrappers);
 # the package imports and the CSV/JSON/list exporters work without either.
@@ -29,6 +33,8 @@ dynamic = ["version"]
 dataframe = ["pandas"]
 numpy = ["numpy"]
 all = ["numpy", "pandas"]
+mcp = ["mcp>=1.27,<2"]
+analysis = ["matplotlib>=3.10", "pyarrow>=14"]
 
 [project.urls]
 Homepage = "https://github.com/mrmumpow/riplpy"
@@ -46,3 +52,6 @@ version = { attr = "riplpy.__version__" }
 # auto-discovery.
 [tool.setuptools.packages.find]
 include = ["riplpy*"]
+
+[tool.setuptools.package-data]
+riplpy = ["checksums.txt", "skills/*/SKILL.md", "*/README.md"]

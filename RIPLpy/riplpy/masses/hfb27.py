@@ -26,9 +26,6 @@ from typing import ClassVar as _ClassVar
 # Functools
 from functools import partial as _partial
 
-# Logging
-import logging as _logging
-
 # Fortran format
 import fortranformat as _ff
 
@@ -37,9 +34,6 @@ import riplpy.config as _config
 import riplpy.collections as _c
 import riplpy.db as _db
 from . import core as _core
-
-# Module logger
-_logger = _logging.getLogger(__name__)
 
 # ========================
 
@@ -58,59 +52,68 @@ FORTRAN_FORMAT = '(2i4,1x,a2,1x,i1,3f10.3,2f8.3,f8.3)'
 reader = _ff.FortranRecordReader(FORTRAN_FORMAT)
 writer = _ff.FortranRecordWriter(FORTRAN_FORMAT)
 
+# The RIPL-4 file prints beta20 = beta40 = -99.999 and Rch = 0.000 for 196 nuclei
+# with a calculated mass but no structure data. They are read as "not reported"
+# and written back unchanged.
+UNREPORTED_STRUCTURE = (-99.999, -99.999, 0.0)
+
 # ========================
 
 def read_ascii_file(fpath: str) -> dict:
     """Read data from an ASCII file and return a dictionary."""
     data_dict = {}
+    unreadable = 0
 
-    with open(fpath, 'r', encoding='utf-8', errors='replace') as fp:
-        for line in fp.readlines():
+    with _db.open_input(fpath) as fp:
+        for line in _db.table_lines(fp):
             # Skip header or empty lines
             if line.startswith("#") or not line.strip():
                 continue
             try:
-                data = reader.read(line)
+                data = _db.read_fortran_record(reader, line)
                 Z, A = data[0], data[1]
                 n = _c.Nuclide(Z=Z, A=A)
+                structure = tuple(data[7:10])
+                if structure == UNREPORTED_STRUCTURE:
+                    structure = (None, None, None)
                 package = {
                     'n': n,
                     'flag': data[3],
                     'Mexp': data[4],
                     'Err': data[5],
                     'Mth': data[6],
-                    'beta20': data[7],
-                    'beta40': data[8],
-                    'Rch': data[9],
+                    'beta20': structure[0],
+                    'beta40': structure[1],
+                    'Rch': structure[2],
                 }
                 data_dict[n] = package
-            except Exception as e:
-                _logger.warning("Failed to parse line: %s. Error: %s", line.strip(), e)
+            except (ValueError, TypeError):
+                unreadable += 1
+    _db.warn_unreadable_rows(fpath, unreadable)
     return data_dict
 
 
 def write_ascii_file(fpath: str, data: dict) -> None:
     """Write ASCII file given a filename and a data dictionary."""
-    with open(fpath, 'w', encoding='utf-8') as fp:
+    with _db.open_output(fpath) as fp:
         # Write the header line
         fp.write(FILE_HEADER)
         for n, entry in data.items():
-            try:
-                line = (
-                    n.Z,
-                    n.A,
-                    n.symbol,
-                    entry.flag,
-                    entry.Mexp,
-                    entry.Err,
-                    entry.Mth,
-                    entry.beta20,
-                    entry.beta40,
-                    entry.Rch,
-                )
-                fp.write(writer.write(line) + "\n")
-            except Exception as e:
-                _logger.warning("Failed to write entry: %s. Error: %s", entry, e)
+            structure = (entry.beta20, entry.beta40, entry.Rch)
+            # Rows without a calculation leave these columns blank.
+            if structure == (None, None, None) and entry.Mth is not None:
+                structure = UNREPORTED_STRUCTURE
+            line = (
+                n.Z,
+                n.A,
+                _db.table_symbol(n),
+                entry.flag,
+                entry.Mexp,
+                entry.Err,
+                entry.Mth,
+                *structure,
+            )
+            fp.write(_db.write_fortran_record(writer, line) + "\n")
 
 
 @_dataclass
@@ -126,9 +129,9 @@ class Entry(_db.NuclideDatabaseEntry):
         Mexp: Experimental mass excess [MeV]
         Err: Uncertainty on mass excess [MeV]
         Mth: Calculated HFB-27 mass excess [MeV]
-        beta20: Quadrupole deformation
-        beta40: Hexadecapole deformation
-        Rch: Charge radius [fm]
+        beta20: Quadrupole deformation, None where the source prints -99.999
+        beta40: Hexadecapole deformation, None where the source prints -99.999
+        Rch: Charge radius [fm], None where the deformations are not reported
     """
     n      : _c.Nuclide = None
     flag   : int = None

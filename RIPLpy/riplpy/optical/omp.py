@@ -5,14 +5,19 @@ This module provides the primary interface for loading and accessing
 optical model potentials from the RIPL library.
 """
 
+import logging as _logging
 import os as _os
+import warnings as _warnings
 from typing import Dict, List, Optional, Iterator, Union
 
-from riplpy.db import Database
+from riplpy.db import Database, open_input as _open_input
+from riplpy.exceptions import DamagedFileWarning
 from . import config
 from .spherical import SphericalOMP, parse_spherical_omp
 from .coupled_channel import CoupledChannelOMP, parse_coupled_channel_omp
 from .reader import OMPFileReader
+
+_logger = _logging.getLogger(__name__)
 
 # Type alias for any OMP type
 OMPType = Union[SphericalOMP, CoupledChannelOMP]
@@ -25,12 +30,12 @@ class OMPDatabase(Database):
     supporting lookup by reference number and filtering by various criteria.
 
     Supports all model types:
-        - Spherical potentials (imodel=0): ~461 potentials
-        - Rigid rotor (imodel=1): ~99 potentials
-        - Vibrational (imodel=2): ~10 potentials
-        - Soft rotor (imodel=3): ~7 potentials
-        - Rigid-soft (imodel=4): ~5 potentials
-        - Soft deformed (imodel=5): ~2 potentials
+        - Spherical potentials (imodel=0): 461 potentials
+        - Rigid rotor (imodel=1): 99 potentials
+        - Vibrational (imodel=2): 10 potentials
+        - Soft rotor (imodel=3): 7 potentials
+        - Rigid-soft (imodel=4): 7 potentials
+        - Soft deformed (imodel=5): 3 potentials
 
     Example:
         >>> db = OMPDatabase()
@@ -49,12 +54,10 @@ class OMPDatabase(Database):
             data: Optional dictionary mapping iref -> potential
         """
         super().__init__(data)
-        self._n_spherical = 0
-        self._n_coupled_channel = 0
 
     def __repr__(self) -> str:
         """Return string representation of the database."""
-        return f"<OMPDatabase: {len(self.data)} potentials ({self._n_spherical} spherical, {self._n_coupled_channel} CC)>"
+        return f"<OMPDatabase: {len(self.data)} potentials ({self.n_spherical} spherical, {self.n_coupled_channel} CC)>"
 
     def load(self, fpath: str) -> None:
         """Load optical model potentials from the parameter file.
@@ -65,8 +68,7 @@ class OMPDatabase(Database):
         Loads all potential types (spherical and coupled-channel).
         """
         self.data = {}
-        self._n_spherical = 0
-        self._n_coupled_channel = 0
+        unreadable = []
 
         with OMPFileReader(fpath) as reader:
             for entry_lines in reader.entries():
@@ -80,15 +82,19 @@ class OMPDatabase(Database):
 
                     if imodel == 0:
                         omp = parse_spherical_omp(entry_lines)
-                        self._n_spherical += 1
                     else:
                         omp = parse_coupled_channel_omp(entry_lines)
-                        self._n_coupled_channel += 1
 
                     self.data[omp.iref] = omp
-                except Exception:
-                    # Skip malformed entries
-                    pass
+                except Exception as exc:
+                    unreadable.append(entry_lines[0].split()[0] if entry_lines[0].split() else '?')
+                    _logger.warning(
+                        "Skipping unreadable potential %s in %s: %s",
+                        entry_lines[0].strip(), fpath, exc)
+        if unreadable:
+            _warnings.warn(
+                f"{len(unreadable)} potential{'s' if len(unreadable) > 1 else ''} in {fpath} could not be read: "
+                f"{', '.join(unreadable[:10])}{', ...' if len(unreadable) > 10 else ''}", DamagedFileWarning, stacklevel=2)
 
     def get(self, iref: int) -> OMPType:
         """Get a potential by its reference number.
@@ -127,12 +133,12 @@ class OMPDatabase(Database):
     @property
     def n_spherical(self) -> int:
         """Get count of spherical potentials."""
-        return self._n_spherical
+        return sum(isinstance(omp, SphericalOMP) for omp in self.data.values())
 
     @property
     def n_coupled_channel(self) -> int:
         """Get count of coupled-channel potentials."""
-        return self._n_coupled_channel
+        return len(self.data) - self.n_spherical
 
     def filter_by_projectile(self, projectile: str) -> "OMPDatabase":
         """Filter potentials by projectile type.
@@ -282,8 +288,8 @@ class OMPDatabase(Database):
         lines = ["OMP Database"]
         lines.append("-" * 40)
         lines.append(f"Total potentials: {len(self.data)}")
-        lines.append(f"Spherical: {self._n_spherical}")
-        lines.append(f"Coupled-channel: {self._n_coupled_channel}")
+        lines.append(f"Spherical: {self.n_spherical}")
+        lines.append(f"Coupled-channel: {self.n_coupled_channel}")
 
         # Count by model type
         model_counts = {}
@@ -332,13 +338,13 @@ def load(directory: str = None, file_path: str = None) -> OMPDatabase:
     if file_path:
         path = file_path
     elif directory:
-        path = _os.path.join(directory, config.get_data_file_path('parameters'))
+        path = _os.path.join(directory, config.get_data_file_path('parameters', directory))
     else:
         # Try default RIPL path
         from riplpy import config as riplpy_config
         ripl_path = riplpy_config.get_path()
         if ripl_path:
-            path = _os.path.join(ripl_path, config.get_data_file_path('parameters'))
+            path = _os.path.join(ripl_path, config.get_data_file_path('parameters', ripl_path))
         else:
             raise FileNotFoundError(
                 "Cannot locate OMP parameter file. Please provide directory or file_path."
@@ -361,7 +367,7 @@ def _parse_single_omp_file(filepath: str) -> Optional[OMPType]:
     Returns:
         SphericalOMP or CoupledChannelOMP, or None if parsing fails
     """
-    with open(filepath, 'r', encoding='utf-8', errors='replace') as fp:
+    with _open_input(filepath) as fp:
         lines = fp.readlines()
 
     # Clean up lines
@@ -413,13 +419,13 @@ def load_modified_potentials(directory: str = None, mod_dir: str = None) -> OMPD
     if mod_dir:
         path = mod_dir
     elif directory:
-        path = _os.path.join(directory, config.get_data_file_path('mod_potentials'))
+        path = _os.path.join(directory, config.get_data_file_path('mod_potentials', directory))
     else:
         # Try default RIPL path
         from riplpy import config as riplpy_config
         ripl_path = riplpy_config.get_path()
         if ripl_path:
-            path = _os.path.join(ripl_path, config.get_data_file_path('mod_potentials'))
+            path = _os.path.join(ripl_path, config.get_data_file_path('mod_potentials', ripl_path))
         else:
             raise FileNotFoundError(
                 "Cannot locate mod-potentials directory. Please provide directory or mod_dir."
@@ -436,12 +442,10 @@ def load_modified_potentials(directory: str = None, mod_dir: str = None) -> OMPD
         if filename.startswith('omp-') and filename.endswith('.dat'):
             filepath = _os.path.join(path, filename)
             omp = _parse_single_omp_file(filepath)
-            if omp is not None:
+            if omp is None:
+                _warnings.warn(f"The potential in {filepath} could not be read.", DamagedFileWarning, stacklevel=2)
+            else:
                 db.data[omp.iref] = omp
-                if isinstance(omp, SphericalOMP):
-                    db._n_spherical += 1
-                else:
-                    db._n_coupled_channel += 1
 
     return db
 
@@ -473,17 +477,6 @@ def load_with_modifications(directory: str = None, apply_modifications: bool = T
             mod_db = load_modified_potentials(directory=directory)
             # Replace potentials with modified versions
             for iref, omp in mod_db.data.items():
-                if iref in db.data:
-                    # Update counts
-                    old_omp = db.data[iref]
-                    if isinstance(old_omp, SphericalOMP):
-                        db._n_spherical -= 1
-                    else:
-                        db._n_coupled_channel -= 1
-                    if isinstance(omp, SphericalOMP):
-                        db._n_spherical += 1
-                    else:
-                        db._n_coupled_channel += 1
                 db.data[iref] = omp
         except FileNotFoundError:
             # mod-potentials directory doesn't exist, skip

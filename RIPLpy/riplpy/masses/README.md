@@ -105,6 +105,7 @@ for name, db, field in models:
 ### Calculate Separation Energies
 
 ```python
+import riplpy
 import riplpy.masses as masses
 from riplpy import Nuclide
 
@@ -147,6 +148,7 @@ for A in range(204, 210):
 ### Calculate Q-values
 
 ```python
+import riplpy
 import riplpy.masses as masses
 from riplpy import Nuclide
 
@@ -179,6 +181,7 @@ print(f"Q-value for 12C(p,gamma)13N: {Q:.3f} MeV")
 ### Filter by Properties
 
 ```python
+import riplpy
 import riplpy.masses as masses
 
 masses.load(riplpy.get_path())
@@ -199,6 +202,7 @@ print(f"Found {len(precise.data)} nuclei with uncertainty < 10 keV")
 ### Natural Abundances
 
 ```python
+import riplpy
 import riplpy.masses as masses
 from riplpy import Nuclide
 
@@ -218,6 +222,7 @@ for A in [204, 206, 207, 208]:
 ### Ground State Deformations
 
 ```python
+import riplpy
 import riplpy.masses as masses
 from riplpy import Nuclide
 
@@ -236,10 +241,9 @@ print(f"  beta2: {deform.beta2:.3f}  +/- {deform.error:.3f}")
 | Field | Description |
 |-------|-------------|
 | `n` | Nuclide object |
-| `Mexp` | Experimental mass excess [MeV] |
+| `Mexp` | Mass excess [MeV] |
 | `Err` | Uncertainty [MeV] |
-| `BE` | Binding energy [MeV] |
-| `source` | Data source flag |
+| `flag` | 1 = recommended, 2 = measured |
 
 ### Theoretical Mass Entry
 | Field | Description |
@@ -248,6 +252,15 @@ print(f"  beta2: {deform.beta2:.3f}  +/- {deform.error:.3f}")
 | `Mth` | Theoretical mass excess [MeV] |
 | `Emic` | Microscopic correction [MeV] |
 | `beta2`, `beta4`, ... | Deformation parameters |
+
+RIPLpy returns `None` where a table holds a placeholder instead of a value.
+Saving the database writes the placeholder back.
+
+| Table | Field | Placeholder |
+|-------|-------|-------------|
+| D1M | `Rch` | 9.999 in 2217 rows |
+| HFB-27 | `beta20`, `beta40`, `Rch` | -99.999, -99.999, 0.000 in 196 rows |
+| WS4 | `Esh` | All 10237 rows of the RIPL-4 file repeat the binding energy with opposite sign in this column. `Esh_column` keeps the number as printed |
 
 ## Writing & Exporting
 

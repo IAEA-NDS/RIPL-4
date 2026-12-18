@@ -112,23 +112,27 @@ class PotentialStrength:
 
     @property
     def V0(self) -> float:
-        """Base potential depth [MeV]."""
+        """Leading tabulated strength coefficient [MeV]."""
         return self.values[0]
 
     @property
-    def energy_dep(self) -> float:
-        """Linear energy dependence coefficient."""
-        return self.values[1]
+    def energy_dep(self) -> Optional[float]:
+        """Direct linear-energy coefficient for the standard form, if applicable."""
+        return None if any(self.values[21:24]) else self.values[1]
+
+    # om_retrieve.f tests pot(24), then pot(23), then pot(22), and the first
+    # nonzero one selects the form. Koning records reuse pot(22) for AlphaV and
+    # pot(23) for a reference mass number. pot(25) is a Coulomb shift.
 
     @property
     def is_smith_form(self) -> bool:
         """Check if using Smith parameterization."""
-        return self.values[21] != 0.0
+        return self.values[21] != 0.0 and not any(self.values[22:24])
 
     @property
     def is_varner_form(self) -> bool:
         """Check if using Varner parameterization."""
-        return self.values[22] != 0.0
+        return self.values[22] != 0.0 and self.values[23] == 0.0
 
     @property
     def is_koning_form(self) -> bool:
@@ -137,9 +141,20 @@ class PotentialStrength:
 
     @property
     def fermi_energy(self) -> Optional[float]:
-        """Fermi energy if explicitly specified [MeV]."""
-        ef = self.values[17]
-        return ef if ef != 0.0 else None
+        """Fermi energy [MeV] when the source gives one value for all targets.
+
+        None when the source gives no value, or when the value depends on the
+        target mass. Use :meth:`fermi_energy_at` for the latter.
+        """
+        return self.values[17] if self.values[17] != 0.0 and self.values[18] == 0.0 else None
+
+    def fermi_energy_at(self, A: int) -> Optional[float]:
+        """Tabulated Fermi energy [MeV] for a target of mass number ``A``.
+
+        This is pot(18) + pot(19)*A. None means that the source gives no value;
+        the reference code then derives it from separation energies.
+        """
+        return self.values[17] + self.values[18] * A if self.values[17] != 0.0 else None
 
 
 @_dataclass
@@ -366,7 +381,7 @@ class IsotopeData:
         'lmax': 'Maximum multipole order',
         'idef': 'Largest order of deformation',
         'bandk': 'K quantum number for rotational band',
-        'deformations': 'Deformation parameters [beta2, beta4, ...]',
+        'deformations': 'Deformation parameters (beta2, beta4, ...)',
         'levels': 'List of collective levels',
     }
 

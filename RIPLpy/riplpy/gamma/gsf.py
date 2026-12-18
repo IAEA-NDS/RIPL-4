@@ -42,9 +42,11 @@ import fortranformat as _ff
 
 # RIPLpy
 import riplpy.collections as _c
+import riplpy.config as _config
 import riplpy.db as _db
 from riplpy.config import resolve_directory as _resolve_directory
 from riplpy.gamma import _layout as _layout
+from riplpy.integrity import is_checksum_file as _is_checksum_file
 from . import core as _core
 
 # Module logger
@@ -61,7 +63,10 @@ local_data_dir = _os.path.join("gamma", "gamma-strength-micro")
 
 # ========================
 
-FILE_HEADER = "  U[MeV]  fE1[mb/MeV]\n"
+LEGACY_UNIT = 'mb/MeV'  # RIPL-3 gamma-strength-micro
+D1M_UNIT = 'MeV^-3'     # RIPL-4 D1M+QRPA tables used in its place
+
+FILE_HEADER = f"  U[MeV]  fE1[{LEGACY_UNIT}]\n"
 FORTRAN_FORMAT = '(f9.3,e12.3)'
 reader   = _ff.FortranRecordReader(FORTRAN_FORMAT)
 writer   = _ff.FortranRecordWriter(FORTRAN_FORMAT)
@@ -73,13 +78,11 @@ def read_ascii_file(fpath: str) -> dict:
     d = {}
     current_nuclide = None
     package = None
+    unreadable = 0
 
-    with open(fpath, 'r', encoding='utf-8', errors='replace') as fp:
-        for line in fp:
-            line_stripped = line.strip()
-
-            # Skip empty lines and comment lines
-            if not line_stripped or line_stripped.startswith('#'):
+    with _db.open_input(fpath) as fp:
+        for line in _db.table_lines(fp):
+            if line.lstrip().startswith('#'):
                 continue
 
             # Check for nucleus header: "Z= XX A= YY"
@@ -93,26 +96,29 @@ def read_ascii_file(fpath: str) -> dict:
                 Z = int(parts[1])
                 A = int(parts[3])
                 current_nuclide = _c.Nuclide(z=Z, a=A)
-                package = {'U': [], 'fE1': []}
+                package = {'U': [], 'fE1': [], 'fE1_unit': LEGACY_UNIT}
                 continue
 
             # Skip header line
             if "U[MeV]" in line or "fE1" in line:
+                if package is not None and f'[{D1M_UNIT}]' in line:
+                    package['fE1_unit'] = D1M_UNIT
                 continue
 
             # Parse data line
             if current_nuclide is not None:
                 try:
-                    data = reader.read(line)
+                    data = _db.read_fortran_record(reader, line)
                     package['U'].append(data[0])
                     package['fE1'].append(data[1])
-                except:
-                    continue
+                except (ValueError, TypeError):
+                    unreadable += 1
 
     # Save the last isotope
     if current_nuclide is not None and package is not None:
         d[current_nuclide] = package
 
+    _db.warn_unreadable_rows(fpath, unreadable)
     return d
 
 
@@ -124,7 +130,7 @@ def write_ascii_file(fpath: str, data: dict, n: _c.Nuclide = None) -> None:
         data: Dictionary of entries keyed by Nuclide.
         n: If provided, write only this nucleus. Otherwise write all.
     """
-    with open(fpath, 'w', encoding='utf-8') as fp:
+    with _db.open_output(fpath) as fp:
         # Determine which entries to write
         if n is not None:
             entries = [(n, data[n])]
@@ -135,17 +141,19 @@ def write_ascii_file(fpath: str, data: dict, n: _c.Nuclide = None) -> None:
         for nuclide, entry in entries:
             # Write nucleus header
             fp.write(f" Z=  {nuclide.Z:2d} A=  {nuclide.A:2d} {nuclide.element_symbol}\n")
+            energies, strengths = (entry.U, entry.fE1) if hasattr(entry, 'U') else (
+                entry['U'], entry['fE1']
+            )
+            unit = (entry.get('fE1_unit') if isinstance(entry, dict)
+                    else getattr(entry, 'fE1_unit', None)) or LEGACY_UNIT
             # Write column header
-            fp.write(FILE_HEADER)
-            # Write data
-            if hasattr(entry, 'U'):
-                # Entry object
-                for u, fE1 in zip(entry.U, entry.fE1):
-                    fp.write(writer.write((u, fE1)) + "\n")
-            else:
-                # Dict from reader
-                for u, fE1 in zip(entry['U'], entry['fE1']):
-                    fp.write(writer.write((u, fE1)) + "\n")
+            fp.write(FILE_HEADER.replace(LEGACY_UNIT, unit))
+            for u, fE1 in zip(energies, strengths):
+                # Use a normalized mantissa as in the source (1.484E-05).
+                # Fortran E output starts with 0 and keeps one fewer digit.
+                energy_field = ' ' * 9 if u is None else f'{u:9.3f}'
+                strength_field = ' ' * 12 if fE1 is None else f'{fE1:12.3E}'
+                fp.write(energy_field + strength_field + '\n')
 
 
 class Entry(_core.GammaStrengthFunction, _db.NuclideDatabaseEntry):
@@ -158,7 +166,8 @@ class PacketEntry(_db.PacketEntry):
 
     _field_info = {
         'U': 'Photon-energy grid [MeV]',
-        'fE1': 'E1 strength column [mb/MeV for legacy gamma-strength-micro files; MeV^-3 for the D1M+QRPA fallback]',
+        'fE1': 'E1 strength in the unit given by fE1_unit',
+        'fE1_unit': 'mb/MeV for RIPL-3 gamma-strength-micro files, MeV^-3 for the RIPL-4 D1M+QRPA tables',
     }
 
 
@@ -190,11 +199,17 @@ class Database(_db.Database):
         schema we replicate) so downstream code that relied on
         ``data[n]['U']`` and ``data[n]['fE1']`` keeps working.
         """
-        db_loc = _layout.resolve_data_dir(directory, local_data_dir)
+        db_loc = _config.resolve_data_dir('gamma_gsf', directory)
+        if not _os.path.isdir(db_loc):
+            db_loc = None
         if db_loc is not None:
-            for fn in _os.listdir(db_loc):
+            for fn in sorted(_os.listdir(db_loc)):
+                if fn.startswith('.') or fn.endswith('.tmp') or _is_checksum_file(fn):
+                    continue
                 fpath = _os.path.join(db_loc, fn)
                 self.load(fpath)
+            return
+        if not _config.in_chosen_release('gamma.gsf_d1m', directory):
             return
         # Fall back to the D1M+QRPA tables
         _logger.info(
@@ -209,18 +224,23 @@ class Database(_db.Database):
                 f"(looked for {_d1m.local_data_dir}/ and "
                 f"{_d1m.local_data_dir}.zip)")
             return
-        for fn in _os.listdir(d1m_dir):
+        # E1 and M1 files share the same nuclide keys.  The legacy GSF
+        # interface exposes fE1, so only ingest the E1 tables here.
+        for fn in sorted(_os.listdir(d1m_dir)):
+            if not fn.lower().endswith('_e1'):
+                continue
             fpath = _os.path.join(d1m_dir, fn)
             if not _os.path.isfile(fpath):
                 continue
             try:
                 pkts = _d1m.read_ascii_file(fpath)
             except Exception as exc:  # noqa: BLE001
-                _logger.debug(f"GSF fallback: cannot parse {fpath}: {exc}")
+                _db.warn_unreadable_file(fpath, exc)
                 continue
             for n, pkt in pkts.items():
                 # Keep only the schema the legacy GSF database exposed
-                self.data[n] = PacketEntry({'U': pkt['U'], 'fE1': pkt['fE1']})
+                self.data[n] = PacketEntry(
+                    {'U': pkt['U'], 'fE1': pkt['fE1'], 'fE1_unit': D1M_UNIT})
 
     def save(self, fpath: str, entry: _c.Nuclide = None) -> None:
         """Save entries to a file.
@@ -247,7 +267,8 @@ class Database(_db.Database):
         write_ascii_file(fpath, self.data, entry)
 
     def save_entries_by_Z(self, directory: str) -> None:
-        """Save entries grouped by element to separate files. """
+        """Save each nuclide to its own file, creating the directory if needed."""
+        _os.makedirs(directory, exist_ok=True)
         for entry in self.data.keys():
             fn = f"gsf_Z{entry.Z:03d}A{entry.A:03d}.dat"
             fpath = _os.path.join(directory, fn)
@@ -272,15 +293,27 @@ def load_nucleus(n: _c.Nuclide, directory: str = None) -> Database:
     """
     directory = _resolve_directory(directory)
     d = Database()
-    fpath = _os.path.join(directory, local_data_dir, f'gsf_Z{n.Z:03d}A{n.A:03d}.dat')
-    if _os.path.exists(fpath):
-        d.load(fpath)
-        return d
+    legacy_dir = _config.resolve_data_dir('gamma_gsf', directory)
+    if not _os.path.isdir(legacy_dir):
+        legacy_dir = None
+    if legacy_dir:
+        # RIPL-3 stores one file per element, with multiple isotope blocks
+        # (z026.dat), rather than one file per nucleus.
+        fpath = _os.path.join(legacy_dir, f'z{n.Z:03d}.dat')
+        if _os.path.isfile(fpath):
+            payload = type(d).reader(fpath).get(n)
+            if payload is not None:
+                d.data[n] = PacketEntry(payload)
+            return d
 
     # Fall back to the D1M+QRPA per-Z table and extract this nuclide.
     from . import d1m as _d1m
-    d1m_file = _os.path.join(directory, _d1m.local_data_dir, f"z{n.Z:03d}_e1")
-    if not _os.path.exists(d1m_file):
+    d1m_dir = _layout.resolve_data_dir(directory, *_d1m._DIR_CANDIDATES)
+    d1m_file = (_os.path.join(d1m_dir, f"z{n.Z:03d}_e1")
+                if d1m_dir else None)
+    if not d1m_file or not _os.path.exists(d1m_file):
+        if d1m_file and _db.warn_if_published_missing(d1m_file):
+            return d
         _logger.warning(
             f"GSF data for {n} not available (no legacy file and no D1M "
             f"fallback at {d1m_file})."
@@ -288,5 +321,5 @@ def load_nucleus(n: _c.Nuclide, directory: str = None) -> Database:
         return d
     pkts = _d1m.read_ascii_file(d1m_file)
     if n in pkts:
-        d.data[n] = PacketEntry({'U': pkts[n]['U'], 'fE1': pkts[n]['fE1']})
+        d.data[n] = PacketEntry({'U': pkts[n]['U'], 'fE1': pkts[n]['fE1'], 'fE1_unit': D1M_UNIT})
     return d

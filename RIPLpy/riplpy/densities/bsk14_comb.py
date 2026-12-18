@@ -31,6 +31,7 @@ class Database(_comb_tab.Database):
     entry: object = _hfb.Entry
     writer: object = _hfb.write_ascii_file
     local_data_dir: str = local_data_dir
+    layout_key: str = 'densities_bsk14_comb'
 
 
 def load(directory: str = None, file_path: str = None, Z: int = None) -> Database:

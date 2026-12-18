@@ -19,9 +19,13 @@ The RIPL-4 GitHub release ships:
   experimental (`In=1`) and global systematics (`In=0`) values
   (`experiment_systematics_slo`, `experiment_systematics_smlo`).
 - **Microscopic strength functions** - per-Z D1M+QRPA E1/M1 tables, per-nucleus
-  SMLO E1 photoabsorption tables, per-Z SMLO M1 and TLO E1 tables, and the
-  experimental PSFDatabase-v2024.1. These are "heavy" (thousands of files) and
-  are loaded on demand (see [Heavy per-nucleus tables](#heavy-per-nucleus-tables)).
+  SMLO E1 photoabsorption tables, and per-Z SMLO M1 tables. These are "heavy"
+  (thousands of files) and are loaded on demand (see
+  [Heavy per-nucleus tables](#heavy-per-nucleus-tables)).
+
+RIPLpy also reads the per-Z TLO E1 tables and the experimental
+PSFDatabase-v2024.1. The RIPL-4 GitHub release does not contain them. Without
+those files their loaders log a warning and return an empty database.
 
 RIPL-3 legacy products (`theory_gdr`, MLO-only fits) are still exposed for
 backwards compatibility but are **not** part of the GitHub release; see
@@ -49,15 +53,15 @@ print(f"  fit range {e.Emin}-{e.Emax} MeV, ref {e.reference}")
 ## Available Databases
 
 After `gamma.load(directory)` the following `gamma.db.*` databases are
-populated. The Availability column indicates whether the underlying file is
-part of the RIPL-4 GitHub release.
+populated. Availability lists the RIPL generations that provide source data;
+the RIPL-3 MLO table is exposed through the current SMLO API name.
 
 | Database | Attribute | Description | Availability |
 |----------|-----------|-------------|--------------|
-| Recommended SLO | `experiment_slo` | Recommended Single-Lorentzian experimental fits | RIPL-4 |
-| Recommended SMLO | `experiment_smlo` | Recommended Simplified-Modified-Lorentzian fits | RIPL-4 |
-| SLO + errors | `experiment_slo_errors` | SLO fits with 1-sigma uncertainties | RIPL-4 |
-| SMLO + errors | `experiment_smlo_errors` | SMLO fits with 1-sigma uncertainties | RIPL-4 |
+| Recommended SLO | `experiment_slo` | Recommended Single-Lorentzian experimental fits | RIPL-3 (two-line errors source); RIPL-4 |
+| Recommended SMLO | `experiment_smlo` | Recommended Simplified-Modified-Lorentzian fits; RIPL-3 MLO source | RIPL-3; RIPL-4 |
+| SLO + errors | `experiment_slo_errors` | SLO fits with 1-sigma uncertainties | RIPL-3; RIPL-4 |
+| SMLO + errors | `experiment_smlo_errors` | SMLO/MLO fits with 1-sigma uncertainties | RIPL-3; RIPL-4 |
 | Exp.+syst. SLO | `experiment_systematics_slo` | ~8980 isotopes, experiment (`In=1`) + systematics (`In=0`), SLO | RIPL-4 |
 | Exp.+syst. SMLO | `experiment_systematics_smlo` | Same as above for SMLO | RIPL-4 |
 | Exp. MLO (alias) | `experiment_mlo` | Backwards-compat alias of `experiment_smlo` | RIPL-3 legacy |
@@ -66,8 +70,8 @@ part of the RIPL-4 GitHub release.
 | D1M+QRPA (heavy) | `gsf_d1m` | Per-Z D1M+QRPA E1/M1 PSF tables; `None` unless `include_heavy=True` | RIPL-4 (heavy) |
 | SMLO E1 (heavy) | `smlo_e1` | Per-nucleus SMLO E1 photoabsorption; `None` unless `include_heavy=True` | RIPL-4 (heavy) |
 | SMLO M1 (heavy) | `smlo_m1` | Per-Z SMLO M1 strength; `None` unless `include_heavy=True` | RIPL-4 (heavy) |
-| TLO (heavy) | `tlo` | Per-Z TLO E1 strength; `None` unless `include_heavy=True` | RIPL-4 (heavy) |
-| PSF (heavy) | `psf` | Experimental PSFDatabase-v2024.1; `None` unless `include_heavy=True` | RIPL-4 (heavy) |
+| TLO (heavy) | `tlo` | Per-Z TLO E1 strength; `None` unless `include_heavy=True` | Separate download |
+| PSF (heavy) | `psf` | Experimental PSFDatabase-v2024.1; `None` unless `include_heavy=True` | Separate download |
 
 `gamma.load(directory, include_heavy=False)` is the default. The five "heavy"
 databases above are `None` after a normal load; access them via their direct
@@ -234,7 +238,7 @@ fe56 = Nuclide(Z=26, A=56)
 pkt = fe_e1.get(fe56)
 print(f"Fe-56 D1M E1: {len(pkt['U'])} energy points; "
       f"U[:3] = {pkt['U'][:3]} MeV, fE1[:3] = {pkt['fE1'][:3]} MeV^-3")
-print(f"  temperature/excitation labels: {pkt['T'][:3]} ...")
+print(f"  column labels: {pkt['T'][:3]} ...")
 
 # Per-nucleus SMLO E1 photoabsorption table (header carries Er1/Wr1/S1/beta)
 o16 = Nuclide(Z=8, A=16)
@@ -245,13 +249,25 @@ print(f"O-16 SMLO E1: Er1 = {o16_e1.get('Er1')} MeV, Wr1 = {o16_e1.get('Wr1')} "
 # Per-Z SMLO M1 strength table
 fe_m1 = gamma.smlo_m1.load_element(Z=26, directory=d)
 print(f"SMLO M1 nuclei for Z=26: {len(fe_m1)}")
+```
+
+The next example needs the TLO and PSF files, which are not in the RIPL-4
+GitHub release:
+
+```python
+import riplpy
+import riplpy.gamma as gamma
+from riplpy import Nuclide
+
+d = riplpy.get_path()
 
 # Per-Z TLO E1 strength table (deformation beta/gamma + EFF/INTER mode flag)
 se = gamma.tlo.load_element(Z=34, directory=d)
 se64 = Nuclide(Z=34, A=64)
-tp = se.get(se64)
-print(f"Se-64 TLO: beta = {tp['beta']}, gamma = {tp['gamma']}, "
-      f"mode = {tp['mode']}, {len(tp['U'])} energy points")
+if se64 in se.data:
+    tp = se.get(se64)
+    print(f"Se-64 TLO: beta = {tp['beta']}, gamma = {tp['gamma']}, "
+          f"mode = {tp['mode']}, {len(tp['U'])} energy points")
 
 # Experimental PSF database, one category at a time
 psf = gamma.psf.load_category('photonuclear', directory=d)
@@ -266,9 +282,17 @@ Notes:
 - Each heavy module also exposes `load_all(directory)`, but loading every file
   is very slow; prefer the per-element / per-nucleus loaders.
 - D1M / SMLO E1 packages are dicts/entries with `U` (photon-energy grid),
-  `fE1` (cold-nucleus column), `T` (temperature labels), and `fE1_T` (full 2-D
-  array). PSF datasets carry `E`, `f`, `rows`, `columns`, `source`,
+  `fE1` (cold-nucleus column), `T` (column labels), and `fE1_T` (full 2-D
+  array). D1M M1 packages use `fM1` and `fM1_T`.
+- The meaning of the `T` labels depends on the table. D1M E1 columns are
+  initial excitation energies (`U=000MeV` to `U=100MeV`). D1M M1 has two
+  columns, `T=0` for photoabsorption and `T>0` for decay. SMLO columns are
+  nuclear temperatures in MeV.
+- Archives are unpacked once, into a cache directory named after the checksum
+  of the archive. PSF datasets carry `E`, `f`, `rows`, `columns`, `source`,
   `filename`; multiple datasets per nucleus are stored as a list.
+  A file that gives a lower limit, an upper limit or a strength in arbitrary
+  units fills `f_lower`, `f_upper` or `f_relative`, and its `f` is `None`.
 
 ## RIPL-3 legacy databases
 
@@ -282,9 +306,13 @@ in the RIPL-4 GitHub release. On the GitHub layout they load as empty databases
   this database has `len(gamma.db.theory_gdr) == 0`. Its entries (when the
   legacy file is present) expose `E1`, `W1`, `E2`, `W2`, and `eta`.
 - **`gamma.db.experiment_mlo`** - RIPL-3 distributed MLO-only fits. RIPL-4
-  dropped them in favour of SMLO, so `experiment_mlo` is now a backwards-compat
+  dropped them in favor of SMLO, so `experiment_mlo` is now a backwards-compat
   **alias of `experiment_smlo`** (`gamma.db.experiment_mlo is
   gamma.db.experiment_smlo`).
+- **`experiment_slo_errors` / `experiment_smlo_errors`** - the RIPL-3 SLO and
+  MLO files are two-line records with seven values and their uncertainties.
+  RIPLpy reads these through the SLO and SMLO error databases and writes the
+  original seven-field layout back when saving those loaded databases.
 
 ```python
 import riplpy
@@ -347,9 +375,9 @@ distribution that still ships `gamma/gdr-parameters-theor.dat`.
 | `n` | Nuclide object |
 | `U` | Photon-energy grid [MeV] |
 | `fE1` | Cold-nucleus strength column [MeV^-3] |
-| `T` | Temperature / excitation column labels |
+| `T` | Column labels: excitation energy (D1M E1), `T=0`/`T>0` (D1M M1), or temperature in MeV (SMLO, TLO) |
 | `fE1_T` | Full 2-D strength array (rows = energy, cols = `T`) |
-| `Er1`, `Wr1`, `S1`, `beta` | SMLO E1 header Lorentzian parameters (SMLO E1 only) |
+| `Er1`, `Wr1`, `S1`, `Er2`, `Wr2`, `S2`, `beta` | Lorentzian parameters from the SMLO E1 header. The second peak is `None` for single-peak nuclei |
 | `beta`, `gamma`, `mode` | TLO deformation and `EFF`/`INTER` mode flag (TLO only) |
 
 ## Writing & Exporting
@@ -376,7 +404,9 @@ exp_only.to_csv('slo_exp_only.csv')
 fe = gamma.d1m.load_element(Z=26, multipolarity='e1')
 fe.to_dataframe().to_csv('d1m_fe_e1.csv', index=False)   # U / fE1 / fE1_T
 
-# The legacy GSF database can also lay itself out on disk as RIPL did:
+# The legacy GSF database can also lay itself out on disk as RIPL did.
+# The header of each file gives the unit: mb/MeV for the RIPL-3 tables and
+# MeV^-3 when the values come from D1M (RIPL-4). See entry.fE1_unit.
 gamma.load(riplpy.get_path(), include_heavy=True)
 gamma.db.gsf.save_all('out/gsf_by_Z')                    # per-element files
 gamma.db.gsf.save_entries_by_Z('out/gsf_by_nuc')         # per-nucleus files
@@ -389,15 +419,15 @@ import riplpy
 
 riplpy.load()
 
-# NOTE: riplpy.get_gdr() / get_gdrs() use the RIPL-3 LEGACY theory_gdr table,
-# which is EMPTY on the GitHub release (no gdr-parameters-theor.dat). On the
-# GitHub layout these lookups raise / skip. Prefer the RIPL-4 databases:
-import riplpy.gamma as gamma
-from riplpy import Nuclide
+# model='auto' uses the RIPL-4 SMLO compilation, or the theoretical table when
+# a RIPL-3 tree is loaded.
+gdr = riplpy.get_gdr(82, 208)
+print(f"Pb-208 (SMLO): E1 = {gdr.E1} MeV, W1 = {gdr.W1} MeV")
 
-pb208 = Nuclide(Z=82, A=208)
-e = gamma.db.experiment_slo.get(pb208)
-print(f"Pb-208 (SLO): Er1 = {e.Er1} MeV, Wr1 = {e.Wr1} MeV")
+# Name a model to choose the table yourself.
+fit = riplpy.get_gdr(82, 208, model='exp_slo')
+print(f"Pb-208 (SLO): Er1 = {fit.Er1} MeV, Wr1 = {fit.Wr1} MeV")
+gdrs = riplpy.get_gdrs([(82, 208), (50, 120)], model='smlo', skip_missing=True)
 ```
 
 ## Physical Background

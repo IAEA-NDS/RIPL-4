@@ -36,7 +36,7 @@ __all__ = (
 )
 
 # Relative paths
-# RIPL-4 keeps these flat at gamma/; reorganised trees nest them under
+# RIPL-4 keeps these flat at gamma/; reorganized trees nest them under
 # gamma/gdr_parameters_exp&systematics/. Both are accepted, flat first.
 slo_local_file_path  = _os.path.join(
     'gamma', 'gdr-parameters_exp&systematics_slo.dat'
@@ -52,41 +52,32 @@ _SMLO_CANDIDATES = (smlo_local_file_path, _os.path.join(
 ))
 
 
-def _safe_float(s: str) -> float | None:
-    s = s.strip()
-    if not s:
-        return None
-    try:
-        return float(s)
-    except ValueError:
-        return None
-
-
 def read_ascii_file(fpath: str) -> dict:
     """Read a ``gdr-parameters_exp&systematics_<slo|smlo>.dat`` file."""
     d = {}
-    with open(fpath, 'r', encoding='utf-8', errors='replace') as fp:
-        for line in fp:
-            if not line.strip() or line.lstrip().startswith('#'):
+    unreadable = 0
+    with _db.open_input(fpath) as fp:
+        for line in _db.table_lines(fp):
+            if line.lstrip().startswith('#'):
                 continue
             try:
                 Z = int(line[0:4])
                 A = int(line[4:8])
                 # Nine 9-wide float fields
-                Er1  = _safe_float(line[8:17])
-                Wr1  = _safe_float(line[17:26])
-                S1   = _safe_float(line[26:35])
-                Er2  = _safe_float(line[35:44])
-                Wr2  = _safe_float(line[44:53])
-                S2   = _safe_float(line[53:62])
-                S    = _safe_float(line[62:71])
-                CSp1 = _safe_float(line[71:80])
-                CSp2 = _safe_float(line[80:89])
-                In   = int(line[89:94]) if line[89:94].strip() else None
-            except (ValueError, IndexError) as exc:
-                _logger.debug(f"Skipping malformed line in {fpath}: {exc}")
+                Er1  = _db.read_number(line[8:17])
+                Wr1  = _db.read_number(line[17:26])
+                S1   = _db.read_number(line[26:35])
+                Er2  = _db.read_number(line[35:44])
+                Wr2  = _db.read_number(line[44:53])
+                S2   = _db.read_number(line[53:62])
+                S    = _db.read_number(line[62:71])
+                CSp1 = _db.read_number(line[71:80])
+                CSp2 = _db.read_number(line[80:89])
+                In   = _db.read_number(line[89:94], int)
+                n = _c.Nuclide(Z=Z, A=A)
+            except ValueError:
+                unreadable += 1
                 continue
-            n = _c.Nuclide(Z=Z, A=A)
             d[n] = {
                 'n': n,
                 'E1': Er1, 'W1': Wr1,
@@ -96,6 +87,7 @@ def read_ascii_file(fpath: str) -> dict:
                 'Sr':  S,
                 'In':  In,
             }
+    _db.warn_unreadable_rows(fpath, unreadable)
     return d
 
 

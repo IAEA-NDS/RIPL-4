@@ -48,6 +48,7 @@ class GdrModel(str, _Enum):
     SLO = 'slo'
     EXP_SMLO = 'exp_smlo'
     EXP_SLO = 'exp_slo'
+    LEGACY_EXP = 'legacy_exp'
 
 
 class FissionModel(str, _Enum):
@@ -75,7 +76,7 @@ class Models:
     Examples:
         >>> from riplpy import Models
         >>> riplpy.get_mass(82, 208, model=Models.Mass.AME20)
-        >>> riplpy.get_level_density(26, 56, model=Models.Density.EGSM)
+        >>> riplpy.get_level_density(26, 57, model=Models.Density.EGSM)
         >>> riplpy.get_fission_barrier(92, 238, model=Models.Fission.BSKG3)
         >>> riplpy.get_resonance(82, 208, wave=Models.Wave.S)
     """

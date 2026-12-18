@@ -58,21 +58,25 @@ def read_ascii_file(fpath: str) -> dict:
     """Read data from an ASCII file and return a dictionary. """
     # Placeholder dictionary
     d = {}
+    unreadable = 0
 
     # Read data from file
-    with open(fpath, 'r', encoding='utf-8', errors='replace') as fp:
-        for i, line in enumerate(fp.readlines()):
+    with _db.open_input(fpath) as fp:
+        for i, line in enumerate(_db.table_lines(fp)):
             # Skip the header line(s)
             if "#" in line[0]:
                 continue
-            data  = reader.read(line)
-            Z     = data[0]
-            A     = data[1]
-            n       = _c.Nuclide(Z=Z, A=A)
+            try:
+                data = _db.read_fortran_record(reader, line)
+                n = _c.Nuclide(Z=data[0], A=data[1])
+            except (ValueError, TypeError):
+                unreadable += 1
+                continue
             package = {'n': n, 'flag': data[3], 'Mexp': data[4], 'Err': data[5], 'Mth': data[6], 'Emic': data[7],
                        'beta2': data[8], 'beta3': data[9], 'beta4': data[10], 'beta6': data[11],
                       }
             d[n] = package
+    _db.warn_unreadable_rows(fpath, unreadable)
     return d
 
 
@@ -80,13 +84,13 @@ def write_ascii_file(fpath: str, data: dict) -> None:
     """Write ASCII file given a filename and a data dictionary. """
 
     # Write data to file
-    with open(fpath, 'w', encoding='utf-8') as fp:
+    with _db.open_output(fpath) as fp:
         # Write header line
         fp.write(FILE_HEADER)
         # Loop over data
         for n in data.keys():
             line = data[n].as_tuple
-            fp.write(writer.write(line)+"\n")
+            fp.write(_db.write_fortran_record(writer, line)+"\n")
 
 
 @_dataclass

@@ -60,8 +60,13 @@ FILE_HEADER = (
     "#  Z  A  Sym  J   Qn         Dobs          dDobs        Shell         Def          Dcalc        +da_exp  a_exp -da_exp  a_sys    a_exp/a_sys\n"
     "#------------------------------------------------------------------------------------------------------------------------------------------\n"
 )
+LEGACY_FILE_HEADER = (
+    "# Fit of EGSM a-parameter to experimental D0 (RIPL-3)\n"
+    "# Z  A  Sym  Io   Bn       Do            dDo           Esh          +da      a       -da\n"
+    "#                [MeV]    [keV]         [keV]         [MeV]         [1/MeV] [1/MeV] [1/MeV]\n"
+)
 # The RIPL-4 github release reformatted this file (added Def, Dcalc, a_sys
-# columns). We use whitespace-tokenised parsing so we remain tolerant of small
+# columns). We use whitespace-tokenized parsing so we remain tolerant of small
 # layout tweaks; ``fortranformat`` is kept imported only for symmetry with
 # other section readers.
 FORTRAN_FORMAT = None
@@ -74,8 +79,9 @@ writer = None
 def _parse_line(line: str) -> dict:
     """Parse a single EGSM data line into a field dict."""
     tokens = line.split()
-    # Expected 15 columns in the RIPL-4 github release format
-    if len(tokens) < 13:
+    # Legacy RIPL-3 rows have 11 columns. RIPL-4 adds deformation,
+    # calculated spacing, and systematics columns.
+    if len(tokens) < 11:
         raise ValueError(f"Unexpected EGSM record: {line!r}")
     Z = int(tokens[0])
     A = int(tokens[1])
@@ -115,14 +121,17 @@ def read_ascii_file(fpath: str) -> dict:
     """Read Enhanced Generalized Superfluid Model (EGSM) data from an ASCII formatted file. """
 
     d = {}
-    with open(fpath, 'r', encoding='utf-8', errors='replace') as fp:
-        for line in fp:
-            if not line.strip():
-                continue
+    unreadable = 0
+    with _db.open_input(fpath) as fp:
+        for line in _db.table_lines(fp):
             if line.lstrip().startswith('#'):
                 continue
-            fields = _parse_line(line)
-            n = _c.Nuclide(Z=fields['Z'], A=fields['A'])
+            try:
+                fields = _parse_line(line)
+                n = _c.Nuclide(Z=fields['Z'], A=fields['A'])
+            except ValueError:
+                unreadable += 1
+                continue
             package = {
                 'n': n,
                 'Io': fields['Io'],
@@ -139,26 +148,39 @@ def read_ascii_file(fpath: str) -> dict:
                 'a_ratio': fields['a_ratio'],
             }
             d[n] = package
+    _db.warn_unreadable_rows(fpath, unreadable)
     return d
 
 
 def write_ascii_file(fpath: str, data: dict) -> None:
-    """Write an Enhanced Generalized Superfluid Model (EGSM) ASCII file. """
+    """Write an Enhanced Generalized Superfluid Model (EGSM) ASCII file.
 
-    with open(fpath, 'w', encoding='utf-8') as fp:
-        fp.write(FILE_HEADER)
+    Rows loaded from the legacy RIPL-3 schema keep its eleven-column layout;
+    RIPL-4-only columns are written when their values are available.
+    """
+
+    with _db.open_output(fpath) as fp:
+        legacy_layout = bool(data) and all(
+            all(getattr(entry, field) is None for field in
+                ('Def', 'Dcalc', 'a_sys', 'a_ratio'))
+            for entry in data.values()
+        )
+        fp.write(LEGACY_FILE_HEADER if legacy_layout else FILE_HEADER)
         for n in data.keys():
             e = data[n]
-            fp.write(
-                f"  {e.n.Z:2d}  {e.n.A:3d} {e.n.element_symbol:<2s}  {e.Io:3.1f}  "
-                f"{e.Bn:6.3f}  "
-                f"{e.Do:12.5E}  {e.Derr:12.5E}  {e.Esh:12.5E}  "
-                f"{(e.Def if e.Def is not None else 0.0):12.5E}  "
-                f"{(e.Dcalc if e.Dcalc is not None else 0.0):12.5E}  "
-                f"{e.dap:7.4f}  {e.a:6.4f}  {e.dam:6.4f}  "
-                f"{(e.a_sys if e.a_sys is not None else 0.0):6.3f}  "
-                f"{(e.a_ratio if e.a_ratio is not None else 0.0):6.3f}\n"
-            )
+            # Published layout: (2(i3,1x),a2,2x,f3.1,1x,f6.3,3(1x,e13.5),3(f8.4)),
+            # shifted by one blank. RIPL-4 adds two columns after Esh and two
+            # at the end.
+            row = (f"  {e.n.Z:2d} {e.n.A:3d} {e.n.element_symbol:<2s}  {e.Io:3.1f} {e.Bn:6.3f}"
+                   f"{e.Do:14.5E}{e.Derr:14.5E}{e.Esh:14.5E}")
+            if any(getattr(e, field) is not None for field in
+                   ('Def', 'Dcalc', 'a_sys', 'a_ratio')):
+                row += (f"{e.Def or 0.0:14.5E}{e.Dcalc or 0.0:14.5E}"
+                        f"{e.dap:10.4f}{e.a:8.4f}{e.dam:8.4f}"
+                        f"{e.a_sys or 0.0:8.3f}{e.a_ratio or 0.0:8.3f}")
+            else:
+                row += f"{e.dap:8.4f}{e.a:8.4f}{e.dam:8.4f}"
+            fp.write(row + "\n")
 
 
 @_dataclass
@@ -169,7 +191,7 @@ class Entry(_db.NuclideDatabaseEntry):
     the superfluid model below BCS critical energy with the Fermi gas model.
 
     Attributes:
-        n: Target nucleus (Nuclide object with Z, A, N properties)
+        n: Nucleus whose level density is tabulated (Nuclide object with Z, A, N properties)
         Io: Ground state spin of target nucleus
         Bn: Neutron binding energy [MeV]
         Do: Experimental s-wave resonance spacing [keV]
@@ -196,7 +218,7 @@ class Entry(_db.NuclideDatabaseEntry):
 
     # Field descriptions for help/info display
     _field_info: _ClassVar[dict] = {
-        'n': 'Target nucleus',
+        'n': 'Nucleus whose level density is tabulated',
         'Io': 'Ground state spin of target nucleus',
         'Bn': 'Neutron binding energy / Qn [MeV]',
         'Do': 'Experimental s-wave resonance spacing Dobs [keV]',

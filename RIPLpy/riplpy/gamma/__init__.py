@@ -1,7 +1,10 @@
 
 # RIPLpy
 from riplpy import logger as _logger
+from riplpy.config import in_chosen_release as _in_chosen_release
 from riplpy.config import resolve_directory as _resolve_directory
+from riplpy.config import warns_if_missing as _warns_if_missing
+from riplpy.config import warn_not_loaded as _warn_not_loaded
 from riplpy.db import _DbAccessor
 from riplpy.exceptions import RiplFileNotFoundError as _RiplFileNotFoundError
 
@@ -10,6 +13,7 @@ from .core import *
 from . import gdr
 from . import gsf
 from . import exp
+from . import legacy_exp
 from . import systematics
 from . import d1m
 from . import smlo_e1
@@ -31,6 +35,7 @@ GDR_MODELS = {
     'slo':      'experiment_systematics_slo',   # RIPL-4 SLO, exp + systematics
     'exp_smlo': 'experiment_smlo',              # RIPL-4 SMLO, recommended exp only
     'exp_slo':  'experiment_slo',               # RIPL-4 SLO, recommended exp only
+    'legacy_exp': 'legacy_experimental_gdr',     # Original RIPL-3 Lorentzian fits
 }
 
 # Databases this section skips unless asked (the heavy per-nucleus tables).
@@ -40,23 +45,26 @@ _deferred = ()
 
 # ========================
 
-def _safe_load(name: str, loader, *args, **kwargs):
+def _safe_load(name: str, loader, directory: str, **kwargs):
     """Run a sub-loader, returning ``None`` and warning if data is missing.
 
-    The github RIPL-4 release reorganises the gamma section substantially and
+    The github RIPL-4 release reorganizes the gamma section substantially and
     does not ship every legacy file. This helper lets ``load(directory)``
     populate as many databases as are available without raising.
     """
+    if not _in_chosen_release(f'gamma.{name}', directory):
+        return None
     try:
-        return loader(*args, **kwargs)
+        return loader(directory, **kwargs)
     except (FileNotFoundError, _RiplFileNotFoundError) as exc:
         _logger.warning(f"Gamma: skipping {name} (data file not available): {exc}")
         return None
     except Exception as exc:  # noqa: BLE001
-        _logger.warning(f"Gamma: skipping {name} (loader error): {exc}")
+        _warn_not_loaded(f'gamma.{name}', exc)
         return None
 
 
+@_warns_if_missing
 def load(directory: str = None, include_heavy: bool = False) -> None:
     """Load the entire Gamma section of RIPL from ``directory``.
 
@@ -81,6 +89,7 @@ def load(directory: str = None, include_heavy: bool = False) -> None:
     * ``db.gsf``                       -- legacy gamma-strength-micro (falls back to D1M when heavy)
     * ``db.theory_gdr``                -- legacy theoretical GDR fits
     * ``db.experiment_slo``            -- RIPL-4 recommended SLO experimental fits
+    * ``db.legacy_experimental_gdr``   -- original RIPL-3 experimental GDR fits
     * ``db.experiment_smlo``           -- RIPL-4 recommended SMLO experimental fits
     * ``db.experiment_mlo``            -- alias of ``experiment_smlo`` (back-compat)
     * ``db.experiment_slo_errors``     -- SLO fits with 1-sigma uncertainties
@@ -98,6 +107,9 @@ def load(directory: str = None, include_heavy: bool = False) -> None:
 
     # Theoretical GDR parameters (legacy single-file product)
     db.theory_gdr = _safe_load('theory_gdr', gdr.load, directory=directory)
+    db.legacy_experimental_gdr = _safe_load(
+        'legacy_experimental_gdr', legacy_exp.load, directory=directory,
+    )
 
     # Experimental SLO/SMLO parameter databases (new RIPL-4 layout)
     db.experiment_slo  = _safe_load('experiment_slo',  exp.load_slo,  directory=directory)

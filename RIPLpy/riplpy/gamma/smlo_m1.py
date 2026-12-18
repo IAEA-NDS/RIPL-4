@@ -5,7 +5,7 @@ Per-Z files under ``gamma/smlo_M1/`` (e.g. ``z026_m1``). Each file packs many
 nuclei with the same column layout as the D1M+QRPA tables, so we reuse the
 multi-nucleus reader from :mod:`riplpy.gamma.d1m`.
 
-Each per-nucleus block uses two strength columns labelled ``T=0`` and ``T>0``
+Each per-nucleus block uses two strength columns labeled ``T=0`` and ``T>0``
 (cold versus finite-temperature limit), so ``fE1`` (alias of ``fM1``) is just
 the ``T=0`` column.
 
@@ -21,6 +21,7 @@ import logging as _logging
 import riplpy.db as _db
 from riplpy.config import resolve_directory as _resolve_directory
 from riplpy.gamma import _layout as _layout
+from riplpy.integrity import is_checksum_file as _is_checksum_file
 from . import d1m as _d1m
 
 # Module logger
@@ -43,17 +44,28 @@ class Entry(_db.PacketEntry):
     """
 
     _field_info = {
-        'n': 'Target nucleus',
+        'n': 'Nuclide whose photon strength is tabulated',
         'U': 'Photon-energy grid [MeV]',
-        'fE1': 'Cold-nucleus (T=0) M1 photon strength function [MeV^-3]',
-        'fE1_T': 'M1 strength rows (rows = U, cols = T=0 / T>0) [MeV^-3]',
+        'fM1': 'Cold-nucleus (T=0) M1 photon strength function [MeV^-3]',
+        'fM1_T': 'M1 strength rows (rows = U, cols = T=0 / T>0) [MeV^-3]',
+        'fE1': 'Legacy alias for the cold-nucleus M1 strength [MeV^-3]',
+        'fE1_T': 'Legacy alias for the M1 strength rows [MeV^-3]',
         'T': 'Strength column labels (T=0, T>0)',
     }
 
 
+def read_ascii_file(fpath: str, multipolarity: str = 'm1') -> dict:
+    """Read SMLO M1 packets and retain their historical E1 aliases."""
+    packets = _d1m.read_ascii_file(fpath, multipolarity=multipolarity)
+    for packet in packets.values():
+        packet['fE1'] = packet['fM1']
+        packet['fE1_T'] = packet['fM1_T']
+    return packets
+
+
 class Database(_d1m.Database):
 
-    reader: object = _d1m.read_ascii_file
+    reader: object = read_ascii_file
     entry : object = Entry
     local_data_dir: str = local_data_dir
 
@@ -63,12 +75,14 @@ class Database(_d1m.Database):
             _logger.warning(f"SMLO M1 data directory not found: {db_loc}")
             return
         for fn in sorted(_os.listdir(db_loc)):
+            if fn.startswith('.') or fn.endswith('.tmp') or _is_checksum_file(fn):
+                continue
             fpath = _os.path.join(db_loc, fn)
             if _os.path.isfile(fpath):
                 try:
                     self.load(fpath)
                 except Exception as exc:  # noqa: BLE001
-                    _logger.debug(f"Failed to parse SMLO M1 file {fpath}: {exc}")
+                    _db.warn_unreadable_file(fpath, exc)
 
 
 def load(directory: str = None, file_path: str = None) -> Database:
@@ -92,6 +106,6 @@ def load_element(Z: int, directory: str = None) -> Database:
     fpath = _os.path.join(db_loc, f"z{Z:03d}_m1") if db_loc else None
     if fpath and _os.path.exists(fpath):
         db.load(fpath)
-    else:
+    elif not fpath or not _db.warn_if_published_missing(fpath):
         _logger.warning(f"SMLO M1 file not found: {fpath}")
     return db

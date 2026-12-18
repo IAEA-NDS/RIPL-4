@@ -9,6 +9,8 @@ floating point notation (e.g., '1.00000-3' for 1.0e-3).
 import re
 from typing import List, Tuple, Iterator, TextIO
 
+from riplpy.db import open_input as _open_input
+
 
 def parse_fortran_float(s: str) -> float:
     """Parse a Fortran-style floating point number.
@@ -49,12 +51,7 @@ def parse_fortran_float(s: str) -> float:
     # Pattern: number followed by +/- followed by digits at end
     match = re.match(r'^([+-]?\d*\.?\d+)([+-])(\d+)$', s)
     if match:
-        mantissa = float(match.group(1))
-        sign = match.group(2)
-        exponent = int(match.group(3))
-        if sign == '-':
-            exponent = -exponent
-        return mantissa * (10 ** exponent)
+        return float('{}e{}{}'.format(*match.groups()))
 
     raise ValueError(f"Cannot parse Fortran float: '{s}'")
 
@@ -253,7 +250,7 @@ class OMPFileReader:
         self._fp = None
 
     def __enter__(self):
-        self._fp = open(self.filepath, 'r', encoding='utf-8', errors='replace')
+        self._fp = _open_input(self.filepath)
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):

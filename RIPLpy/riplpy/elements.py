@@ -310,7 +310,7 @@ ZtoName = {0  :  "Neutron",
            131: "Untriunium",
            132: "Untribium",
            133: "Untritrium",
-           134: "Untripentium",
+           134: "Untriquadium",
            135: "Untripentium",
            136: "Untrihexium",
            137: "Untriseptium",
@@ -318,6 +318,11 @@ ZtoName = {0  :  "Neutron",
            139: "Untriennium",
            140: "Unquadnilium"
            }
+
+# Largest proton number accepted by selectors and queries. Mass models reach
+# Z = 136. Elements beyond oganesson (118) carry the systematic IUPAC names,
+# for example ununennium, Uue, for 119.
+MAX_Z = max(ZtoSym)
 
 # Map element name to proton number
 NametoZ = dict(map(reversed, ZtoName.items()))

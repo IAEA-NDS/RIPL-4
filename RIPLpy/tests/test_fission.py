@@ -15,6 +15,18 @@ from riplpy.collections import Nuclide
 class TestEmpiricalBarriers:
     """Tests for the empirical fission barrier database."""
 
+    def test_compact_table_round_trips_with_paths(self, tmp_path):
+        source = tmp_path / 'empirical-barriers.dat'
+        source.write_text(
+            '# RIPL-3 double-humped record\n'
+            ' 90 230 Th S 6.10 0.90 MA 6.80 0.60 0.832\n',
+            encoding='utf-8',
+        )
+        db = fission.empirical.load(file_path=source)
+        saved = tmp_path / 'copy.dat'
+        db.save(saved)
+        assert fission.empirical.load(file_path=saved).data == db.data
+
     def test_load_from_directory(self, ripl_path):
         """Test loading empirical barriers from RIPL directory."""
         db = fission.empirical.load(directory=ripl_path)
@@ -41,6 +53,40 @@ class TestEmpiricalBarriers:
                 assert 0 < entry.Ea < 40, f"Barrier Ea out of range for {n}"
             if entry.Eb is not None:
                 assert 0 < entry.Eb < 40, f"Barrier Eb out of range for {n}"
+
+
+def test_unloaded_legacy_hfb_paths_are_exposed_as_deferred(tmp_path, monkeypatch):
+    from riplpy.db import _DbAccessor
+
+    accessor = _DbAccessor()
+    monkeypatch.setattr(fission, 'db', accessor)
+    monkeypatch.setattr(fission, '_deferred', ())
+
+    fission.load(directory=str(tmp_path), include_paths=False)
+
+    assert accessor.hfbpath_hfb2007 is None
+    assert 'hfbpath_hfb2007' in fission._deferred
+
+
+class TestEmpireBarriers:
+    def test_marked_third_barrier_round_trips(self, tmp_path):
+        """The optional leading marker must not be mistaken for atomic number."""
+        from riplpy.fission.empire import Entry, read_ascii_file, write_ascii_file
+
+        n = Nuclide(Z=92, A=238)
+        entry = Entry(n=n, symmetry='AS', Va=5.1, hwa=None, Symb='AS',
+                      Vb=5.7, hwb=0.9, Vc=6.2, Deltaf=0.1)
+        path = tmp_path / 'empire-marked.dat'
+
+        write_ascii_file(str(path), {n: entry})
+        loaded = read_ascii_file(str(path))
+
+        assert set(loaded) == {n}
+        assert loaded[n]['Va'] == pytest.approx(5.1)
+        assert loaded[n]['hwa'] is None
+        assert loaded[n]['Vb'] == pytest.approx(5.7)
+        assert loaded[n]['Vc'] == pytest.approx(6.2)
+        assert loaded[n]['Deltaf'] == pytest.approx(0.1)
 
 
 class TestEmpiricalNew:
@@ -103,6 +149,23 @@ class TestBSkG3Barriers:
             # BSkG3 should have deformation info for barriers
             assert hasattr(entry, 'inner') or hasattr(entry, 'outer1')
 
+    def test_absent_barriers_are_not_zero(self, ripl_path, tmp_path):
+        """The file fills the columns of a barrier that does not exist with zeros."""
+        absent = {'E[MeV]': None, 'B20': None, 'B22': None, 'B30': None}
+        db = fission.bskg3.load(directory=ripl_path)
+        counts = {name: sum(getattr(entry, name) == absent for entry in db.data.values())
+                  for name in ('inner', 'outer1', 'outer2', 'isomer', 'isomer2')}
+        assert counts == {'inner': 0, 'outer1': 847, 'outer2': 1863, 'isomer': 845, 'isomer2': 1863}
+        # Eight isomers lie at 0 MeV with a deformation. They are real entries.
+        assert sum(entry.isomer['E[MeV]'] == 0 for entry in db.data.values()) == 8
+
+        db.save(str(tmp_path / 'saved.dat'))
+        source = os.path.join(ripl_path, 'fission', 'barriers-bskg3.dat')
+        saved, original = ([[float(x) for x in line.split()] for line in open(path, encoding='utf-8')
+                            if line.strip() and not line.startswith('#')]
+                           for path in (tmp_path / 'saved.dat', source))
+        assert saved == original
+
 
 class TestD1MBarriers:
     """Tests for the D1M HFB fission barrier database (RIPL-4)."""
@@ -157,3 +220,26 @@ class TestFissionComparison:
         common = set(emp.data.keys()) & set(hfb.data.keys())
         # Fission data is limited to heavy nuclei, so may have fewer common entries
         assert len(common) >= 10
+
+
+@pytest.mark.parametrize('model', list(fission.BARRIER_MODELS))
+def test_missing_nuclide_raises_the_documented_error(ripl_path, model):
+    import riplpy
+    from riplpy.exceptions import NucleusNotFoundError
+    fission.load(directory=ripl_path)
+    with pytest.raises(NucleusNotFoundError):
+        riplpy.get_fission_barrier(8, 16, model=model)
+
+
+def test_repeated_fission_path_keeps_the_one_that_matches_the_barrier_table(tmp_path):
+    """hfbpath-bskg3/z097.dat gives Bk-243 twice. barriers-bskg3.dat agrees with the first."""
+    from riplpy import Nuclide
+    from riplpy.fission import hfbpath
+    title = '# Z=  97 A=  243 Bk   nbeta=   2 Egs=   -1825.782 MeV  \n'
+    row = '      {:.3f}      0.000      0.000      {:.3f}      0.085      {:2d}\n'
+    path = tmp_path / 'z097.dat'
+    path.write_text(title + row.format(0.280, 0.000, -1) + row.format(0.591, 6.215, 1)
+                    + title + row.format(0.280, 0.001, -1) + row.format(0.581, 5.808, 1))
+    entry = hfbpath.read_ascii_file(str(path))[Nuclide(Z=97, A=243)]
+    assert entry['dE'] == [0.0, 6.215]
+    assert entry['beta20'] == [0.28, 0.591]

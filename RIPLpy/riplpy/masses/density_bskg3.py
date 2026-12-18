@@ -16,7 +16,7 @@ The densities are tabulated in the radius grid in steps of 0.1 fm up to 20 fm.
 import os as _os
 
 # Collections
-from collections import defaultdict as _defaultdict
+from itertools import islice as _islice
 
 # Dataclasses
 from dataclasses import dataclass as _dataclass
@@ -24,18 +24,12 @@ from dataclasses import dataclass as _dataclass
 # Typing
 from typing import ClassVar as _ClassVar
 
-# Logging
-import logging as _logging
-
 # Fortran format
 import fortranformat as _ff
 
 # RIPLpy
 import riplpy.collections as _c
 import riplpy.db as _db
-
-# Module logger
-_logger = _logging.getLogger(__name__)
 
 # ========================
 
@@ -145,71 +139,59 @@ def read_ascii_file(filepath: str) -> dict:
         dict: A dictionary where keys are Nuclide objects and values are Entry objects containing density data.
     """
 
-    density_data = _defaultdict(list)
+    density_data = {}
+    unreadable = 0
 
-    try:
-        with open(filepath, 'r', encoding='utf-8', errors='replace') as file:
-            lines = iter(file.readlines())  # Create an iterator for the file lines
-            for line in lines:
-                if not line.strip():  # Skip empty lines
-                    continue
+    with _db.open_input(filepath) as file:
+        lines = iter(_db.table_lines(file))
+        for line in lines:
+            try:
+                Z, A, nrho, dr = _db.read_fortran_record(header_reader, line)
+                n = _c.Nuclide(Z=Z, A=A)
+            except (ValueError, TypeError):
+                unreadable += 1
+                continue
 
+            densities = []
+            for density_line in _islice(lines, nrho):
                 try:
-                    # Parse the header line
-                    header_data = header_reader.read(line)
-                    Z, A, nrho, dr = header_data
-                    n = _c.Nuclide(Z=int(Z), A=int(A))  # Create Nuclide object
-                    density_entry = Entry(n=n, dr=dr, densities=[])
-
-                    # Parse the density data lines
-                    for _ in range(int(nrho)):
-                        density_line = next(lines) # Get the next line
-                        density_data_point = density_reader.read(density_line)
-                        # Create a DensityPoint object with unpacked data
-                        density_point = DensityPoint(*density_data_point)
-                        density_entry.densities.append(density_point)
-
-                    # Add the entry to the dictionary
-                    density_data[n] = density_entry
-
-                except StopIteration:
-                    _logger.warning("Unexpected end of file while reading density points.")
+                    values = _db.read_fortran_record(density_reader, density_line)
+                except (ValueError, TypeError):
                     break
-                except Exception as e:
-                    _logger.warning("Failed to parse line: %s. Error: %s", line, e)
+                if None in values:
+                    break
+                densities.append(DensityPoint(*values))
 
-    except FileNotFoundError:
-        _logger.error("File not found: %s", filepath)
-    except IOError as e:
-        _logger.error("Error reading file %s: %s", filepath, e)
+            # The points have a fixed spacing, so an incomplete profile is left out.
+            if len(densities) == nrho:
+                density_data[n] = Entry(n=n, dr=dr, densities=densities)
+            else:
+                unreadable += 1 + nrho
+    _db.warn_unreadable_rows(filepath, unreadable)
 
     return density_data
 
 
 def write_ascii_file(filepath: str, data: dict) -> None:
     """Write ASCII file given a filename and data dictionary. """
-    try:
-        with open(filepath, 'w', encoding='utf-8') as fp:
-            for nuclide, entry in data.items():
-                # Write the header for each nuclide
-                Z = nuclide.Z  # Charge number
-                A = nuclide.A  # Mass number
-                nrho = len(entry.densities)  # Number of radii
-                dr = entry.dr  # Radius increment
-                header_line = header_writer.write([Z, A, nrho, dr])
-                fp.write(header_line + '\n')
+    with _db.open_output(filepath) as fp:
+        for nuclide, entry in data.items():
+            # Write the header for each nuclide
+            Z = nuclide.Z  # Charge number
+            A = nuclide.A  # Mass number
+            nrho = len(entry.densities)  # Number of radii
+            dr = entry.dr  # Radius increment
+            header_line = _db.write_fortran_record(header_writer, [Z, A, nrho, dr])
+            fp.write(header_line + '\n')
 
-                # Write the density points
-                for density in entry.densities:
-                    density_line = density_writer.write([
-                        density.r,  # Radius
-                        density.rhon0, density.rhon2, density.rhon4, density.rhon6, density.rhon8,  # Neutron densities
-                        density.rhop0, density.rhop2, density.rhop4, density.rhop6, density.rhop8   # Proton densities
-                    ])
-                    fp.write(density_line + '\n')
-
-    except IOError as e:
-        _logger.error("Error writing to file %s: %s", filepath, e)
+            # Write the density points
+            for density in entry.densities:
+                density_line = _db.write_fortran_record(density_writer, [
+                    density.r,  # Radius
+                    density.rhon0, density.rhon2, density.rhon4, density.rhon6, density.rhon8,  # Neutron densities
+                    density.rhop0, density.rhop2, density.rhop4, density.rhop6, density.rhop8   # Proton densities
+                ])
+                fp.write(density_line + '\n')
 
     
 class Database(_db.Database):

@@ -4,7 +4,10 @@ Nuclear level density parameters from various models.
 
 ## Overview
 
-The densities section provides level density model parameters used in nuclear reaction calculations. Level densities describe the number of nuclear states per unit energy interval.
+Level density counts nuclear levels per unit energy. State density weights
+each level by its spin degeneracy. Density tables use the nuclide whose
+levels are tabulated. For neutron capture on Fe-56, look up Fe-57 in the
+density tables and Fe-56 in the resonance tables.
 
 **RIPL-4 Models (GitHub release + full distribution):**
 - **EGSM** - Enhanced Generalized Superfluid Model
@@ -32,12 +35,10 @@ import riplpy
 import riplpy.densities as densities
 from riplpy import Nuclide
 
-# Load level density data
 densities.load(riplpy.get_path())
 
 # Get EGSM parameters for Fe-57 (RIPL-4; works with the GitHub release)
-fe57 = Nuclide(Z=26, A=57)
-entry = densities.db.egsm.get(fe57)
+entry = densities.db.egsm.get(Nuclide(Z=26, A=57))
 print(f"Level density parameter a: {entry.a:.3f} MeV^-1")
 ```
 
@@ -104,6 +105,9 @@ for Z in (20, 26, 50, 82):
         print(f"{norm.symbol} (Z={norm.Z}): normalization factor = {norm.factor:.3f}")
     except KeyError:
         print(f"Z={Z}: no normalization factor")
+
+# The top-level function accepts a nuclide and looks up its element.
+print(riplpy.get_level_density('Fe-57', model='egsm_norm').factor)
 ```
 
 ### Compare EGSM Across an Isotopic Chain
@@ -129,51 +133,6 @@ for A in range(112, 126, 2):
     print(f"{A:4d} {egsm.a:12.3f} {a_sys:>8} {egsm.Esh:10.3f}")
 ```
 
-### Calculate Level Density (Fermi Gas, EGSM parameter)
-
-```python
-import riplpy
-import riplpy.densities as densities
-from riplpy import Nuclide
-import math
-
-densities.load(riplpy.get_path())
-
-def fermi_gas_level_density(Z, A, U):
-    """
-    Estimate the level density with the Fermi gas formula using the
-    EGSM level density parameter 'a'.
-
-    Args:
-        Z: Atomic number
-        A: Mass number
-        U: Effective excitation energy [MeV]
-
-    Returns:
-        Level density [MeV^-1]
-    """
-    n = Nuclide(Z=Z, A=A)
-    params = densities.db.egsm.get(n)
-
-    a = params.a  # EGSM level density parameter [MeV^-1]
-
-    if U <= 0:
-        return 0.0
-
-    # Fermi gas formula
-    sqrt_aU = math.sqrt(a * U)
-    rho = math.exp(2 * sqrt_aU) / (12 * math.sqrt(2) * a**0.25 * U**1.25)
-
-    return rho
-
-# Calculate level density for Fe-57 at various excitation energies
-print("Fe-57 Fermi gas level density vs excitation energy:")
-print(f"{'U (MeV)':>10} {'rho (MeV^-1)':>15}")
-for U in [1, 2, 5, 10, 15, 20]:
-    rho = fermi_gas_level_density(26, 57, U)
-    print(f"{U:10.1f} {rho:15.2e}")
-```
-
 ### Microscopic Combinatorial Level Densities (BSk14-comb)
 
 ```python
@@ -184,18 +143,18 @@ from riplpy import Nuclide
 densities.load(riplpy.get_path())
 
 # The combinatorial tables (bsk14_comb, bskg3_comb, qrpabe, thfb_comb) are
-# spin- and parity-dependent. densities.load() populates them automatically.
+# spin- and parity-dependent. The file of an element is read on first use.
 fe56 = Nuclide(Z=26, A=56)
 entry = densities.db.bsk14_comb.get(fe56)
 
 # Access the positive-parity table
 pp = entry.positive_parity
 print("Fe-56 BSk14-comb level density (positive parity, first few values):")
-print(f"{'U (MeV)':>10} {'rho_tot':>12} {'T (MeV)':>10}")
+print(f"{'U (MeV)':>10} {'rho_obs':>12} {'T (MeV)':>10}")
 for i in range(min(10, len(pp.U))):
-    print(f"{pp.U[i]:10.2f} {pp.rho_tot[i]:12.2e} {pp.T[i]:10.3f}")
+    print(f"{pp.U[i]:10.2f} {pp.rho_obs[i]:12.2e} {pp.T[i]:10.3f}")
 
-# Total level density (both parities) at a given excitation energy
+# Level density (both parities) at the grid point nearest to 5 MeV
 rho_5 = entry.get_total_density(5.0)
 print(f"\nTotal level density at U = 5 MeV: {rho_5:.3e} MeV^-1")
 ```
@@ -215,7 +174,7 @@ print(f"BSk14-comb iron isotopes loaded: {len(db.data)}")
 fe56 = Nuclide(Z=26, A=56)
 entry = db.get(fe56)
 data = entry.positive_parity.get_density_at_energy(8.0)
-print(f"Fe-56 near U = 8 MeV: U={data['U']:.2f} MeV, rho_tot={data['rho_tot']:.3e}")
+print(f"Fe-56 near U = 8 MeV: U={data['U']:.2f} MeV, rho_obs={data['rho_obs']:.3e}")
 ```
 
 ### Shell Corrections (Myers-Swiatecki)
@@ -335,11 +294,15 @@ same `positive_parity` / `negative_parity` API shown above.
 | `n` | Nuclide object |
 | `positive_parity` | `ParityData` for positive-parity states (or `None`) |
 | `negative_parity` | `ParityData` for negative-parity states (or `None`) |
-| `get_total_density(U, parity=None)` | Total level density at energy `U` [MeV^-1] |
+| `get_total_density(U, parity=None)` | Level density summed over spins, at the grid point nearest to `U` [MeV^-1] |
 
 Each `ParityData` exposes the parallel lists `U`, `T`, `Ncumul`,
 `rho_obs`, `rho_tot`, `rho_J` and the helper
-`get_density_at_energy(U)`.
+`get_density_at_energy(U)`. For each parity, `rho_obs` is the total level
+density and `rho_tot` is the total state density (weighted by spin
+degeneracy). Both are in MeV⁻¹. `get_total_density()` uses `rho_obs`.
+Both helpers return the nearest grid point without interpolating, and raise
+`ValueError` for an energy outside the table.
 
 ### Shell Correction Entry (RIPL-4: Myers-Swiatecki)
 | Field | Description |

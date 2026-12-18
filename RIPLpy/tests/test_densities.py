@@ -9,8 +9,78 @@ import pytest
 from pathlib import Path
 
 import riplpy.densities as densities
+import riplpy.fission as fission
+from riplpy import RiplLibrary
 from riplpy.collections import Nuclide
 from riplpy.exceptions import RiplFileNotFoundError
+
+
+def test_mk_shell_corrections_keep_published_precision(tmp_path):
+    source = tmp_path / 'source.dat'
+    source.write_text('           8           8  -5.25318000000000\n')
+    db = densities.shell_corr.load_mk(file_path=str(source))
+    assert db.get(Nuclide(Z=8, A=16)).shell == -5.25318
+
+    saved = tmp_path / 'saved.dat'
+    db.save(str(saved))
+    assert saved.read_text().split()[:2] == ['8', '8']
+    assert densities.shell_corr.load_mk(file_path=str(saved)).data == db.data
+
+
+@pytest.mark.parametrize('model', ['bsk14_comb', 'bskg3_comb', 'qrpabe', 'thfb_comb'])
+def test_combinatorial_density_uses_level_counts(tmp_path, model):
+    # Distinct RHOOBS and RHOTOT columns from the BSk14 Fe-57 table at 8 MeV.
+    module = getattr(densities, model)
+    directory = tmp_path / module.Database.local_data_dir
+    directory.mkdir(parents=True)
+    source = directory / 'z026.tab'
+    source.write_text(
+        '*  Z= 26 A= 57: Positive-Parity Spin-dependent Level Density\n'
+        ' U[MeV] T[MeV] NCUMUL RHOOBS RHOTOT J=01/2\n'
+        ' 8.00 1.00 0.00 921 8540 2.00\n'
+        '*  Z= 26 A= 57: Negative-Parity Spin-dependent Level Density\n'
+        ' U[MeV] T[MeV] NCUMUL RHOOBS RHOTOT J=01/2\n'
+        ' 8.00 1.00 0.00 1730 16800 4.00\n'
+    )
+    entry = module.load_element(26, directory=str(tmp_path)).get(Nuclide(Z=26, A=57))
+    assert entry.get_total_density(8.0) == 2651
+    assert entry.get_total_density(8.0, parity=1) == 921
+    assert entry.get_total_density(8.0, parity=-1) == 1730
+    assert entry.negative_parity.rho_tot == [16800]
+    for unknown in (0, '+', 2):
+        with pytest.raises(ValueError, match='parity'):
+            entry.get_total_density(8.0, parity=unknown)
+
+    library = RiplLibrary.open(tmp_path, version='ripl4')
+    dataset = library.dataset(f'densities.{model}')
+    fields = dataset.describe()['fields']['positive_parity']['fields']
+    assert fields['rho_obs']['description'] == 'Total level density [MeV^-1]'
+    assert fields['rho_tot']['description'] == 'Total state density [MeV^-1]'
+
+
+_DENSITY_ROWS = (
+    ' U[MeV] T[MeV] NCUMUL  RHOOBS   RHOTOT   J=00     J=01\n'
+    '  0.25  0.50  1.0E+00 1.0E+00 2.0E+00 3.0E+00 4.0E+00\n'
+    '  0.50  0.50  1.0E+00 ******* 2.0E+00 3.0E+00 4.0E+00\n'
+    '  0.75  0.50  1.0E+00 5.0E+00 6.0E+00 7.0E+00 8.0E+00\n'
+    '  1.00  0.50  1.0E+00 5.0E+00 6.0E+00 7.0E+00\n')
+
+
+@pytest.mark.parametrize('read', [
+    lambda path: densities.hfb.read_ascii_file(path),
+    lambda path: fission.nld_fis.read_ascii_file(path, 'Max1'),
+], ids=['densities', 'fission'])
+def test_rows_with_an_unreadable_value_are_dropped_whole(tmp_path, read):
+    """Half of such a row was kept, which shifted the later densities by one energy."""
+    path = tmp_path / 'z090.tab'
+    path.write_text('*  Z= 90 A=230: Positive-Parity Spin-dependent Level Density '
+                    'b2 = 0.66 b2 = 0.66 b30= 0.05 b40= 0.41 Icr= 25.48 *\n' + _DENSITY_ROWS)
+    with pytest.warns(UserWarning, match=r'2 rows of .*z090\.tab'):
+        block = read(str(path))[Nuclide(Z=90, A=230)]['positive_parity']
+    columns = {name.lower().replace('_', ''): values for name, values in block.items() if isinstance(values, list)}
+    assert columns['u'] == [0.25, 0.75]
+    assert columns['rhoobs'] == [1.0, 5.0] and columns['rhotot'] == [2.0, 6.0]
+    assert columns['rhoj'] == [[3.0, 4.0], [7.0, 8.0]]
 
 
 def _bsfg_available(ripl_path):
@@ -260,3 +330,100 @@ class TestDensitiesSectionLoad:
         assert densities.db.bskg3_comb is not None
         assert densities.db.qrpabe is not None
         assert densities.db.thfb_comb is not None
+
+
+def test_total_density_is_not_zero_when_a_block_is_missing():
+    """An unreadable block used to count as zero levels."""
+    from riplpy.densities.hfb import Entry, ParityData
+    nucleus = Nuclide(Z=26, A=56)
+    block = ParityData(U=[1.0], T=[1.0], Ncumul=[1.0], rho_obs=[2.0], rho_tot=[3.0], rho_J=[[2.0]])
+    both = Entry(n=nucleus, positive_parity=block, negative_parity=block)
+    assert both.get_total_density(1.0) == 4.0
+    one = Entry(n=nucleus, positive_parity=block)
+    assert one.get_total_density(1.0, parity=1) == 2.0
+    for entry, parity in ((one, None), (one, -1), (Entry(n=nucleus), None)):
+        with pytest.raises(ValueError, match='negative|positive'):
+            entry.get_total_density(1.0, parity=parity)
+
+
+def test_repeated_combinatorial_table_keeps_the_first(tmp_path):
+    """thfb-comb/z097.tab prints Bk-282 twice, the second time in the place of Bk-292."""
+    from riplpy.densities import thfb_comb
+    from riplpy.densities.hfb import Entry, ParityData, write_ascii_file
+    n = Nuclide(Z=97, A=282)
+    paths = []
+    for name, density in (('first', 2.0), ('second', 5.0)):
+        block = ParityData(U=[1.0], T=[1.0], Ncumul=[1.0], rho_obs=[density], rho_tot=[density], rho_J=[[density]])
+        paths.append(tmp_path / f'{name}.tab')
+        write_ascii_file(str(paths[-1]), {n: Entry(n=n, positive_parity=block, negative_parity=block)})
+    path = tmp_path / 'z097.tab'
+    path.write_text(''.join(part.read_text() for part in paths))
+    entry = thfb_comb.load(file_path=str(path)).get(n)
+    assert entry.positive_parity.rho_obs == entry.negative_parity.rho_obs == [2.0]
+
+
+# Two nuclei of the BSk-G3 combinatorial table in the published layout, with
+# the title values of RIPL-4 densities/total/bskg3-comb/z094.tab and short rows.
+_BSKG3_TITLE_VALUES = {212: ' b20= 0.14 b22= 0.05 b30= 0.00 b32= 0.00 Icr=  12.39',
+                       213: ' b20=-0.12 b22= 0.00 b30= 0.10 b32= 0.00 Icr=   9.87'}
+
+
+def _bskg3_block(A, parity, values):
+    title = (f'*  Z= 94 A={A:3d}: {parity}-Parity Spin-dependent Level Density [MeV-1] for PU{A:3d}'
+             f'{values}  *')
+    border = '*' * len(title)
+    rows = ''.join('%7.2f%7.3f ' % (u, t) + '%9.2E' * 5 % (n, 2.0 * n, 3.0 * n, n / 2, n / 4) + '\n'
+                   for u, t, n in ((0.25, 0.383, 1.5), (0.5, 0.412, 3.25)))
+    return (f'                    {border}\n                    {title}\n                    {border}\n'
+            ' U[MeV]  T[MeV]  NCUMUL   RHOOBS   RHOTOT     J=00     J=01\n' + rows + '\n')
+
+
+def _bskg3_file(tmp_path, values=_BSKG3_TITLE_VALUES):
+    path = tmp_path / 'z094.tab'
+    path.write_text(''.join(_bskg3_block(A, parity, values[A])
+                            for A in sorted(values) for parity in ('Positive', 'Negative')))
+    return path
+
+
+def test_bskg3_titles_give_deformations_and_moment_of_inertia(tmp_path):
+    db = densities.bskg3_comb.load(file_path=str(_bskg3_file(tmp_path)))
+    pu212, pu213 = db.get(Nuclide(Z=94, A=212)), db.get(Nuclide(Z=94, A=213))
+    assert (pu212.beta20, pu212.beta22, pu212.beta30, pu212.beta32, pu212.Icr) == (0.14, 0.05, 0.0, 0.0, 12.39)
+    assert (pu213.beta20, pu213.beta30, pu213.Icr) == (-0.12, 0.10, 9.87)
+
+
+def test_bskg3_writer_writes_the_published_titles(tmp_path):
+    source = _bskg3_file(tmp_path)
+    db = densities.bskg3_comb.load(file_path=str(source))
+    written = tmp_path / 'written.tab'
+    densities.bskg3_comb.Database.writer(str(written), db.data)
+    assert written.read_bytes() == source.read_bytes()
+
+
+def test_bskg3_edited_moment_of_inertia_changes_only_its_titles(tmp_path):
+    source = _bskg3_file(tmp_path)
+    db = densities.bskg3_comb.load(file_path=str(source))
+    db.get(Nuclide(Z=94, A=213)).Icr = 10.5
+    saved = tmp_path / 'saved.tab'
+    db.save(str(saved))
+    before, after = source.read_text().splitlines(), saved.read_text().splitlines()
+    changed = [(a, b) for a, b in zip(before, after) if a != b]
+    assert len(before) == len(after) and len(changed) == 2
+    assert all('A=213' in b and 'b20=-0.12' in b and 'Icr=  10.50' in b for _, b in changed)
+    assert densities.bskg3_comb.load(file_path=str(saved)).get(Nuclide(Z=94, A=213)).Icr == 10.5
+
+
+def test_bskg3_unreadable_title_value_is_reported(tmp_path):
+    from riplpy.exceptions import DamagedFileWarning
+    values = {**_BSKG3_TITLE_VALUES, 213: _BSKG3_TITLE_VALUES[213].replace('   9.87', '*******')}
+    with pytest.warns(DamagedFileWarning):
+        db = densities.bskg3_comb.load(file_path=str(_bskg3_file(tmp_path, values)))
+    assert db.get(Nuclide(Z=94, A=213)).Icr is None
+    assert db.get(Nuclide(Z=94, A=213)).beta20 == -0.12
+
+
+def test_only_bskg3_level_densities_have_title_values():
+    from dataclasses import fields
+    assert {'beta20', 'beta22', 'beta30', 'beta32', 'Icr'} <= {f.name for f in fields(densities.bskg3_comb.Database.entry)}
+    for model in ('bsk14_comb', 'qrpabe', 'thfb_comb', 'hfb'):
+        assert 'Icr' not in {f.name for f in fields(getattr(densities, model).Database.entry)}

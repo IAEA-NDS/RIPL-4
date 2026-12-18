@@ -18,6 +18,7 @@ import riplpy.gamma as gamma
 import riplpy.fission as fission
 from riplpy.collections import Nuclide
 from riplpy.db import PacketEntry
+from riplpy.db import Database
 
 
 class TestScalarExport:
@@ -28,6 +29,7 @@ class TestScalarExport:
         df = db.to_dataframe()
         assert df.shape[0] == len(db.data)
         assert 'n.Z' in df.columns and 'n.A' in df.columns
+        assert df.attrs['units'] == {'Mexp': 'MeV', 'Err': 'MeV'}
 
     def test_ame20_to_json_none_safe(self, ripl_path, temp_output_dir):
         # frdm12 has None deformation fields - must serialize without crashing
@@ -52,8 +54,80 @@ class TestSpectralExport:
         # Backwards-compatible dict-style AND attribute access
         assert entry['U'] is not None
         assert entry.U is entry['U']
+        entry.U = ['updated']
+        assert entry['U'] == ['updated']
         # _field_info is populated (ML/LLM schema)
         assert len(entry.field_info()) > 0
+
+    def test_keyed_packet_exports_keep_nuclide_identity(self, tmp_path):
+        import csv
+        n = Nuclide(Z=82, A=208)
+        db = Database()
+        db.data[n] = PacketEntry({'U': [1.0, 2.0], 'fE1': [0.1, 0.2]})
+        flat = db.to_flat_list()[0]
+        assert flat['n.Z'] == 82
+        assert flat['n.A'] == 208
+        json_path = tmp_path / 'packets.json'
+        db.to_json(str(json_path))
+        assert json.loads(json_path.read_text())[0]['n']['Z'] == 82
+        compact_path = tmp_path / 'packets-compact.json'
+        db.to_json(str(compact_path), indent=None)
+        assert json.loads(compact_path.read_text())[0]['n']['Z'] == 82
+        csv_path = tmp_path / 'packets.csv'
+        db.to_csv(str(csv_path))
+        with csv_path.open(newline='') as stream:
+            csv_record = next(csv.DictReader(stream))
+            assert csv_record['n.A'] == '208'
+            assert csv_record['U'] == '[1.0, 2.0]'
+
+    def test_filter_by_range_uses_nuclide_key(self):
+        n = Nuclide(Z=82, A=208)
+        db = Database()
+        db.data[n] = PacketEntry({'U': [1.0], 'fE1': [0.1]})
+        assert db.filter_by_range('Z', 80, 90).data == db.data
+
+    def test_packet_database_metadata_works_when_empty(self):
+        from riplpy.gamma.d1m import Database as D1MDatabase
+        db = D1MDatabase()
+        assert 'Fields:' in db.info()
+        assert 'Entry Fields' in db.describe()
+        assert 'U' in db.info()
+        assert 'U' in db.describe()
+        from riplpy.gamma.d1m import Entry
+        db.data[Nuclide(Z=82, A=208)] = Entry({'U': [1.0], 'fE1': [0.1]})
+        assert 'U' in db.info()
+        assert 'U' in db.describe()
+
+    def test_schema_and_iterator_exports(self):
+        from riplpy.gamma.d1m import Database as D1MDatabase
+        db = D1MDatabase()
+        n = Nuclide(Z=82, A=208)
+        db.data[n] = PacketEntry({'U': [1.0, 2.0], 'fE1': [0.1, 0.2]})
+
+        schema = db.schema()
+        assert schema['entry_type'] == 'Entry'
+        assert schema['key_type'] == 'Nuclide'
+        assert schema['key_fields'] == ['Z', 'N']
+        assert schema['fields']['U']['sample_shape'] == [2]
+        assert schema['capabilities']['readable'] is True
+        assert schema['capabilities']['writable'] is False
+
+        assert list(db.iter_entries()) == [(n, db.data[n])]
+        assert list(db.iter_records()) == db.to_list()
+        assert list(db.iter_records(flatten=True)) == db.to_flat_list()
+
+        list_db = Database({n: [{'value': 1}, {'value': 2}]})
+        assert len(list(list_db.iter_entries())) == 1
+        assert list(list_db.iter_entries(explode_lists=True)) == [
+            (n, {'value': 1}), (n, {'value': 2})]
+
+    def test_read_only_database_save_has_clear_error(self, tmp_path):
+        from riplpy.gamma.d1m import Database as D1MDatabase
+        db = D1MDatabase()
+        output = tmp_path / 'unsupported.dat'
+        with pytest.raises(NotImplementedError, match='read-only'):
+            db.save(str(output))
+        assert not output.exists()
 
     def test_d1m_to_dataframe_and_records(self, ripl_path):
         db = gamma.d1m.load_element(Z=26, directory=ripl_path)
@@ -74,6 +148,37 @@ class TestSpectralExport:
         assert df.shape[0] == n_datasets
         recs = db.to_list()
         assert len(recs) == n_datasets
+
+
+def test_repeated_fits_preserved_across_export_formats(tmp_path):
+    import csv
+
+    from riplpy.gamma.exp import Entry, SLO_Database
+
+    nucleus = Nuclide(Z=82, A=208)
+    primary = Entry(n=nucleus, Er1=13.0)
+    db = SLO_Database({nucleus: primary})
+    db.fits[nucleus].append(Entry(n=nucleus, Er1=14.0))
+    assert [row['occurrence'] for row in db.to_list()] == [0, 1]
+    assert [row['occurrence'] for row in db.to_list(all_fits=False)] == [0]
+    assert db.filter_by_range('Z', 82, 82).to_list() == db.to_list()
+    json_path = tmp_path / 'fits.json'
+    db.to_json(json_path)
+    assert json.loads(json_path.read_text()) == db.to_list()
+    csv_path = tmp_path / 'fits.csv'
+    db.to_csv(csv_path, all_fits=True)
+    with csv_path.open(newline='') as stream:
+        assert [row['occurrence'] for row in csv.DictReader(stream)] == ['0', '1']
+
+    pytest.importorskip('pandas')
+    frame = db.to_dataframe()
+    assert frame['occurrence'].tolist() == [0, 1]
+    assert frame.attrs['fit_selection'] == 'all'
+    assert db.to_dataframe(all_fits=False)['Er1'].tolist() == [13.0]
+
+    pytest.importorskip('numpy')
+    assert list(db.to_numpy()['occurrence']) == [0, 1]
+    assert list(db.to_numpy(all_fits=False)['Er1']) == [13.0]
 
 
 class TestNumpyExport:
@@ -180,3 +285,20 @@ class TestPacketEntry:
         d = e.as_dict
         assert d['fE1'] == [3.0, 4.0]
         assert 'U' in e.field_info()
+
+
+def test_element_keys_are_exported_as_number_and_symbol(ripl_path, tmp_path):
+    from riplpy import RiplLibrary, densities
+    db = densities.egsm_norm.load(directory=ripl_path)
+    assert db.to_list()[0] == {'element': {'Z': 11, 'symbol': 'Na'}, 'factor': 1.027}
+    assert next(db.iter_records(flatten=True)) == {'element.Z': 11, 'element.symbol': 'Na', 'factor': 1.027}
+    page = RiplLibrary.open(ripl_path).query('densities.egsm_norm', Z=11)
+    assert page['records'] == [{'element': {'Z': 11, 'symbol': 'Na'}, 'factor': 1.027}]
+
+
+def test_empty_table_replaces_an_older_csv_file(tmp_path):
+    from riplpy.masses import ame20
+    path = tmp_path / 'table.csv'
+    path.write_text('from an earlier run\n')
+    ame20.Database().to_csv(path)
+    assert path.read_text() == ''

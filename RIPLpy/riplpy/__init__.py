@@ -1,11 +1,13 @@
 
 
 # Code version
-__version__ = "0.6.6"
+__version__ = "1.0"
 
 # Logging
 import logging as _logging
 import warnings as _warnings
+from threading import Lock as _Lock
+from dataclasses import fields as _dataclass_fields, is_dataclass as _is_dataclass
 
 # Set up library-level logger with NullHandler (users can configure their own handlers)
 logger = _logging.getLogger(__name__)
@@ -14,6 +16,8 @@ logger.addHandler(_logging.NullHandler())
 # Local
 from . import config as config
 from .collections import *
+from .collections import _integer_count, _plain_integer
+from .db import ElementFiles as _ElementFiles
 from .models import Models
 from . import densities
 from . import fission
@@ -22,25 +26,28 @@ from . import levels
 from . import masses
 from . import optical
 from . import resonances
+from .library import RiplDataset, RiplLibrary, QueryError, dataset_catalog
 
 
 # Supported RIPL sections
 sections = ('densities', 'fission', 'gamma', 'levels', 'masses', 'optical', 'resonances')
+_load_lock = _Lock()
 
 # Public API surface (explicit for tooling, autodoc, and ML/AI introspection)
 __all__ = [
     # Core types
     'Nuclide', 'Nucleus', 'Element', 'Elements', 'Models',
+    'RiplDataset', 'RiplLibrary', 'QueryError', 'dataset_catalog',
     # Sections (submodules)
     'densities', 'fission', 'gamma', 'levels', 'masses', 'optical',
     'resonances', 'config', 'sections',
     # Configuration
-    'set_path', 'get_path', 'load', 'missing_databases',
+    'set_path', 'get_path', 'get_version', 'load', 'missing_databases',
     # Discovery / introspection
     'in_ripl', 'in_sections', 'in_dbs', 'list_sections', 'list_databases',
-    'list_nuclei', 'get_database',
+    'list_nuclei', 'get_database', 'database_info',
     # Uniform ML/AI ingestion entry points
-    'to_dataframe', 'to_records', 'to_numpy',
+    'to_dataframe', 'to_records', 'iter_records', 'to_numpy',
     # Scalar convenience getters
     'get_mass', 'get_mass_entry', 'get_level_density', 'get_gdr',
     'get_resonance', 'get_fission_barrier',
@@ -48,19 +55,21 @@ __all__ = [
     'get_masses', 'get_mass_entries', 'get_level_densities', 'get_gdrs',
     'get_resonances', 'get_fission_barriers',
     # Optical model
-    'get_omp', 'list_omps', 'find_omp', 'get_deformation',
+    'get_omp', 'list_omps', 'find_omp', 'get_deformation', 'get_deformations',
     'get_omp_reference',
 ]
 
 
-def set_path(path: str) -> None:
+def set_path(path: str, version: str | int | None = 'auto') -> None:
     """Set the RIPL database path.
 
     This is the recommended way to configure RIPLpy if the RIPL_LOCATION
     environment variable is not set.
 
     Args:
-        path: Absolute path to the RIPL database directory
+        path: Path to the RIPL database directory
+        version: ``'auto'`` (default), ``'ripl3'``, or ``'ripl4'``. An explicit
+            version is useful when a partial tree lacks detection markers.
 
     Raises:
         ValueError: If the path does not exist or is not a directory
@@ -70,7 +79,7 @@ def set_path(path: str) -> None:
         >>> riplpy.set_path('/path/to/RIPL-4')
         >>> riplpy.load()
     """
-    config.set_path(path)
+    config.set_path(path, version=version)
 
 
 def get_path() -> str:
@@ -87,25 +96,30 @@ def get_path() -> str:
     return config.get_path()
 
 
+def get_version(directory: str = None) -> str | None:
+    """Return the selected or detected RIPL version (``'ripl3'``/``'ripl4'``).
+
+    Without a directory this describes the configured one, see get_path(). A
+    ``load('/another/path')`` does not change the configured directory.
+    """
+    return config.get_version(directory)
+
+
 def _parallel_load(section: str, directory: str = None) -> None:
-   """Load a single section by name, used by the threaded quick loader.
-
-   Runs inside a worker thread (see :func:`load` with ``quick=True``). Threads
-   share the interpreter's memory, so the section's module-level ``db`` is
-   populated in the same process the caller is using — unlike a process pool,
-   whose workers would discard their results.
-   """
+   """Replace a section's data in either the serial or threaded loader."""
    if section in sections:
+      module = globals()[section]
+      for name in module.db():
+         setattr(module.db, name, None)
       try:
-         module = globals()[section]
-         module.load(directory=directory)
+         # Without the warning per section: _load_databases() gives one for all.
+         getattr(module.load, '__wrapped__', module.load)(directory=directory)
       except Exception as exc:  # noqa: BLE001
-         logger.warning(
-            f"load(): skipping section '{section}' (loader error): {exc}"
-         )
+         config.warn_not_loaded(section, exc)
 
 
-def load(directory: str = None, quick: bool = False) -> None:
+def load(directory: str = None, quick: bool = False,
+         version: str | int | None = None) -> None:
    """Load the entire RIPL database from a specified directory on the local machine.
 
    Args:
@@ -115,9 +129,13 @@ def load(directory: str = None, quick: bool = False) -> None:
        quick: If True, load the sections concurrently with a thread pool.
               The readers are I/O-bound, so this overlaps their file parsing
               while still populating the databases in this process.
+       version: Optional explicit ``'ripl3'`` or ``'ripl4'`` selection. If
+                omitted, the directory's contents determine the layout.
 
    Raises:
-       ValueError: If no directory is provided and no path is configured.
+       ValueError: If no directory is provided and no path is configured, or
+           the directory holds only files of a release other than ``version``.
+       RiplFileNotFoundError: If the directory does not exist.
 
    Examples:
        >>> import riplpy
@@ -127,12 +145,23 @@ def load(directory: str = None, quick: bool = False) -> None:
        >>> riplpy.load()
 
    Note:
-       Once this method is called, the databases cannot be unloaded.
-
        A section whose backing data is absent (e.g. a legacy RIPL-3 layout, or
        a partial install) is skipped with a warning rather than aborting the
-       whole load, so the databases that *are* available still populate.
+       whole load. Each call replaces the previously loaded data.
+
+       Discrete levels and spin-dependent level densities have one file per
+       element. It is read when that element is first used, so a damaged file
+       is reported then.
    """
+   with _load_lock:
+      _load_databases(directory, quick, version)
+
+
+def _load_databases(directory, quick, version):
+   # An explicit directory is the authority for this load call. Clear a previous
+   # set_path(..., version=...) selection and detect its layout.
+   selected = 'auto' if version is None and directory is not None else version
+
    if directory is None:
       directory = config.get_path()
       if not directory:
@@ -143,7 +172,44 @@ def load(directory: str = None, quick: bool = False) -> None:
             "  - Set RIPL_LOCATION environment variable\n"
             "  - Create ~/.riplpyrc config file"
          )
+   # Absent tables are skipped with a warning, but an absent directory means
+   # nothing can be loaded at all.
+   config.resolve_directory(directory)
+   config.check_version(directory, selected)
 
+   previous = config._ripl_version_override
+   if selected is not None:
+      config.set_version(selected)
+   try:
+      _load_sections(directory, quick)
+   except BaseException:
+      # Later reads must not use the release of a load that did not happen.
+      config.set_version(previous)
+      raise
+
+   if len(config.detect_versions(directory)) > 1 and not config.release_is_explicit(directory):
+      _warnings.warn(
+         f"{directory} holds files of RIPL-3 and RIPL-4. RIPL-4 files are used where both exist, and RIPL-3 "
+         "files for the rest. Pass version='ripl4' or version='ripl3' to use one release.",
+         UserWarning, stacklevel=3,
+      )
+
+   # A database whose data file is absent is left empty (or None) so the rest
+   # of RIPL still loads. Say so with a warning that is shown by default:
+   # the per-file logging messages are invisible unless logging is set up.
+   missing = missing_databases(directory=directory)
+   if missing:
+      from .exceptions import MissingDataWarning as _MissingDataWarning
+      _warnings.warn(
+         f"riplpy.load(): {len(missing)} database(s) are empty because their "
+         f"data files were not found (or held no entries) under {directory}: "
+         f"{', '.join(missing)}. Lookups in these databases will fail. "
+         f"Call riplpy.missing_databases() to list them again.",
+         _MissingDataWarning, stacklevel=3,
+      )
+
+
+def _load_sections(directory, quick):
    if quick:
       # Load sections concurrently with threads. The readers are I/O-bound
       # (parsing data files), so they release the GIL during file reads and
@@ -161,34 +227,15 @@ def load(directory: str = None, quick: bool = False) -> None:
             _future.result()  # surface unexpected (non-loader) exceptions
    else:
       for section in sections:
-         module = globals()[section]
-         try:
-            module.load(directory=directory)
-         except Exception as exc:  # noqa: BLE001
-            logger.warning(
-               f"load(): skipping section '{section}' (loader error): {exc}"
-            )
-
-   # A database whose data file is absent is left empty (or None) so the rest
-   # of RIPL still loads. Say so with a warning that is shown by default:
-   # the per-file logging messages are invisible unless logging is set up.
-   missing = missing_databases()
-   if missing:
-      from .exceptions import MissingDataWarning as _MissingDataWarning
-      _warnings.warn(
-         f"riplpy.load(): {len(missing)} database(s) are empty because their "
-         f"data files were not found (or held no entries) under {directory}: "
-         f"{', '.join(missing)}. Lookups in these databases will fail. "
-         f"Call riplpy.missing_databases() to list them again.",
-         _MissingDataWarning, stacklevel=2,
-      )
+         _parallel_load(section, directory)
 
 
-def missing_databases() -> list:
+def missing_databases(directory: str = None) -> list:
    """List the loaded databases that hold no entries, as 'section.name'.
 
-   A database is listed when it is None or has zero entries after loading,
-   which on a RIPL-4 checkout means its data file is not part of the release.
+   A database is listed when it is None or has zero entries after loading.
+   Databases that were introduced after the selected RIPL version are excluded
+   because their absence is expected for that release.
    Databases a section skips on purpose (the heavy per-nucleus tables that
    load() only reads with include_heavy=True or include_paths=True) are not
    listed.
@@ -202,26 +249,35 @@ def missing_databases() -> list:
       >>> riplpy.missing_databases()
       ['densities.bsfg', 'densities.ct', ...]
    """
-   missing = []
-   for section in sections:
-      module = globals()[section]
-      accessor = getattr(module, 'db', None)
-      if not callable(accessor):
-         continue
-      deferred = getattr(module, '_deferred', ())
-      for name in accessor():
-         if name in deferred:
-            continue
-         value = getattr(accessor, name)
-         if value is None:
-            missing.append(f"{section}.{name}")
-            continue
-         try:
-            if len(value) == 0:
-               missing.append(f"{section}.{name}")
-         except TypeError:
-            continue  # Not a sized container; cannot tell, so do not report
-   return sorted(missing)
+   return sorted(f'{section}.{name}' for section in sections
+                 for name in config.missing_in_section(globals()[section], directory))
+
+
+def _nucleus_or_element(x):
+   """Return a nuclide or element, resolving the selectors of the scalar getters."""
+   if isinstance(x, (Element, NucleusBase)):
+      return x
+   if isinstance(x, str) and x.strip().isalpha():
+      return Element(sym=x.strip())
+   return Nuclide.parse(x)
+
+
+def _database_contains_nucleus(db_obj, x) -> bool:
+   """Match a nuclide or element against database keys and entry fields."""
+   if x in db_obj.data:
+      return True
+   if isinstance(x, Element) and isinstance(db_obj.data, _ElementFiles):
+      return bool(db_obj.data.element(x.Z))
+   if isinstance(x, Element):
+      for key, value in db_obj.data.items():
+         candidates = value if isinstance(value, list) else (value,)
+         if getattr(key, 'Z', None) == x.Z or key == x.Z:
+            return True
+         for entry in candidates:
+            nucleus = getattr(entry, 'n', None)
+            if getattr(nucleus, 'Z', getattr(entry, 'Z', None)) == x.Z:
+               return True
+   return False
 
 
 def in_ripl(x: Nuclide | Element) -> bool:
@@ -229,7 +285,7 @@ def in_ripl(x: Nuclide | Element) -> bool:
       This method may only be used once riplpy.load() has been issued.
 
       Input:
-         x [Nuclide | Element]: a Nuclide or Element object that may be in the RIPL database
+         x [Nuclide | Element]: a Nuclide, an Element, or a name such as 'Pb-208' or 'Pb'
 
       Output:
          [bool]: True if x in RIPL, False otherwise
@@ -241,6 +297,7 @@ def in_ripl(x: Nuclide | Element) -> bool:
             $ n = riplpy.Nuclide(z=50, a=130)
             $ riplpy.in_ripl(n) # True
    """
+   x = _nucleus_or_element(x)
    # Loop over each section of RIPL
    for section in sections:
       # Check the databases in this section
@@ -249,7 +306,7 @@ def in_ripl(x: Nuclide | Element) -> bool:
           if db_obj is None:
               # Section loader skipped this database (data file missing).
               continue
-          if x in db_obj.data:
+          if _database_contains_nucleus(db_obj, x):
               return True
    return False
 
@@ -259,7 +316,7 @@ def in_sections(x: Nuclide | Element) -> list:
       This method may only be used once riplpy.load() has been issued.
 
       Input:
-         x [Nuclide | Element]: a Nuclide or Element object that may be in the RIPL database
+         x [Nuclide | Element]: a Nuclide, an Element, or a name such as 'Pb-208' or 'Pb'
 
       Output:
          [list]: A list of section names (as a string) x is in; empty otherwise
@@ -267,12 +324,13 @@ def in_sections(x: Nuclide | Element) -> list:
       Examples:
          (1) Return the section names that the input is in::
             $ import riplpy
-            $ riplpy.load() # This will take some time
+            $ riplpy.load()
             $ n = riplpy.Nuclide(Z=46, a=119)
             $ riplpy.in_sections(n) # ['densities', 'gamma', 'levels', 'masses']
    """
    
    _sections = []
+   x = _nucleus_or_element(x)
    # Loop over each section of RIPL
    for section in sections:
       # Check the databases in this section
@@ -280,7 +338,7 @@ def in_sections(x: Nuclide | Element) -> list:
           db_obj = getattr(getattr(globals()[section], 'db'), db)
           if db_obj is None:
               continue
-          if x in db_obj.data:
+          if _database_contains_nucleus(db_obj, x):
               _sections.append(section)
               break
    return _sections
@@ -291,12 +349,13 @@ def in_dbs(x: Nuclide | Element) -> list:
       This method may only be used once riplpy.load() has been issued.
 
       Input:
-         x [Nuclide | Element]: a Nuclide or Element object that may be in the RIPL database
+         x [Nuclide | Element]: a Nuclide, an Element, or a name such as 'Pb-208' or 'Pb'
 
       Output:
          [list]: A list of tuples that includes the section name (as a string) and the database name (as a string) that x is in; empty otherwise
    """
    dbs = []
+   x = _nucleus_or_element(x)
    # Loop over each section of RIPL
    for section in sections:
       # Check the databases in this section
@@ -304,7 +363,7 @@ def in_dbs(x: Nuclide | Element) -> list:
           db_obj = getattr(getattr(globals()[section], 'db'), db)
           if db_obj is None:
               continue
-          if x in db_obj.data:
+          if _database_contains_nucleus(db_obj, x):
               dbs.append((section, db))
    return dbs
 
@@ -358,18 +417,7 @@ def list_databases(section: str = None, include_empty: bool = True) -> list | di
         names = list(accessor())
         if include_empty:
             return names
-        kept = []
-        for name in names:
-            value = getattr(accessor, name)
-            if value is None:
-                continue
-            try:
-                if len(value) == 0:
-                    continue
-            except TypeError:
-                pass  # Not a sized container; keep it
-            kept.append(name)
-        return kept
+        return [name for name in names if getattr(accessor, name)]
 
     if section is not None:
         if section not in sections:
@@ -422,6 +470,8 @@ def list_nuclei(database: str, section: str = None) -> list:
             available = list(db_accessor())
             raise ValueError(f"Database '{database}' not found in section '{section}'. Available: {available}")
         db = getattr(db_accessor, db_accessor.resolve(database))
+        if db is None:
+            raise ValueError(f"Database '{section}.{database}' is unavailable (not loaded or data file missing)")
         return list(db.data.keys())
 
     # Search all sections for the database
@@ -442,6 +492,8 @@ def list_nuclei(database: str, section: str = None) -> list:
     module = globals()[found_in[0]]
     db_accessor = getattr(module, 'db')
     db = getattr(db_accessor, db_accessor.resolve(database))
+    if db is None:
+        raise ValueError(f"Database '{found_in[0]}.{database}' is unavailable (not loaded or data file missing)")
     return list(db.data.keys())
 
 
@@ -505,7 +557,181 @@ def get_database(database: str, section: str = None) -> object:
     return getattr(db_accessor, db_accessor.resolve(database))
 
 
-def to_dataframe(database: str, section: str = None) -> "pandas.DataFrame":
+def _fallback_database_schema(db) -> dict:
+    """Infer schema for loaded database objects outside the Database base."""
+    data = getattr(db, 'data', {})
+    sample = next(iter(data.items()), None)
+    key_type = None
+    key_fields = []
+    fields = {}
+    entry_type = None
+    if sample is not None:
+        key, entry = sample
+        key_type = type(key).__name__
+        if hasattr(key, 'Z') and hasattr(key, 'N'):
+            key_fields = ['Z', 'N'] + (['m'] if hasattr(key, 'm') else [])
+        elif hasattr(key, 'Z'):
+            key_fields = ['Z']
+        elif _is_dataclass(key) and not isinstance(key, type):
+            key_fields = [field.name for field in _dataclass_fields(key)]
+        elif isinstance(key, tuple):
+            key_fields = list(range(len(key)))
+
+        entry_type = type(entry).__name__
+        if hasattr(entry, 'as_dict'):
+            mapping = entry.as_dict
+        elif _is_dataclass(entry) and not isinstance(entry, type):
+            mapping = {field.name: getattr(entry, field.name)
+                       for field in _dataclass_fields(entry)}
+        elif isinstance(entry, dict):
+            mapping = entry
+        else:
+            mapping = vars(entry) if hasattr(entry, '__dict__') else {}
+        descriptions = getattr(type(entry), '_field_info', None) or {}
+        for name, value in mapping.items():
+            fields[name] = {
+                'type': type(value).__name__,
+                'sample_type': type(value).__name__,
+                'description': descriptions.get(name, ''),
+            }
+            shape = getattr(value, 'shape', None)
+            if shape is not None:
+                fields[name]['sample_shape'] = list(shape)
+            elif isinstance(value, (list, tuple)):
+                fields[name]['sample_shape'] = [len(value)]
+
+    module_name = type(db).__module__
+    if module_name.startswith('riplpy.'):
+        module_name = module_name[7:]
+    return {
+        'database_type': module_name,
+        'entry_type': entry_type,
+        'key_type': key_type,
+        'key_fields': key_fields,
+        'fields': fields,
+        'capabilities': {},
+    }
+
+
+def database_info(database: str, section: str = None) -> dict:
+    """Describe a registered database's availability, schema, and I/O.
+
+    Databases are registered when their section loader runs. A known database
+    can therefore be reported as ``deferred`` (skipped by default), ``missing``
+    (no data object was loaded), ``empty``, or ``loaded``.
+
+    Args:
+        database: Database name or ``'section.database'``.
+        section: Optional section when a name is ambiguous.
+
+    Returns:
+        A dictionary with status, entry count, read/write support, schema, and
+        loader hints. Read/write capability is ``None`` when no database object
+        exists to inspect.
+
+    Raises:
+        ValueError: If the database is unregistered, unknown, or ambiguous.
+    """
+    if '.' in database:
+        section, database = database.split('.', 1)
+
+    if section is not None:
+        if section not in sections:
+            raise ValueError(f"Unknown section '{section}'. Available: {list(sections)}")
+        candidates = [section] if getattr(globals()[section], 'db').has(database) else []
+    else:
+        candidates = [sec for sec in sections
+                      if getattr(globals()[sec], 'db').has(database)]
+
+    if not candidates:
+        raise ValueError(
+            f"Database '{database}' is not registered. Load its section first "
+            "with riplpy.load() or the section loader."
+        )
+    if len(candidates) > 1:
+        raise ValueError(
+            f"Database '{database}' is ambiguous, found in sections: {candidates}. "
+            "Please specify section."
+        )
+
+    section = candidates[0]
+    module = globals()[section]
+    accessor = getattr(module, 'db')
+    canonical_name = accessor.resolve(database)
+    db = getattr(accessor, canonical_name)
+    deferred = canonical_name in getattr(module, '_deferred', ())
+
+    if db is None:
+        status = 'deferred' if deferred else 'missing'
+        schema = None
+        capabilities = {'readable': None, 'writable': None,
+                        'reader': None, 'writer': None}
+        entries = None
+        if deferred:
+            option = {'gamma': 'include_heavy=True',
+                      'masses': 'include_heavy=True',
+                      'fission': 'include_paths=True'}.get(section)
+            args = f", {option}" if option else ''
+            loaders = [f"riplpy.{section}.load(directory=...{args})"]
+        else:
+            loaders = [f"riplpy.{section}.load(directory=...)"]
+    else:
+        entries = len(db.data)
+        status = 'loaded' if entries else 'empty'
+        schema_method = getattr(db, 'schema', None)
+        schema = schema_method() if callable(schema_method) else _fallback_database_schema(db)
+        capabilities_method = getattr(db, 'capabilities', None)
+        if callable(capabilities_method):
+            capabilities = capabilities_method()
+        else:
+            from .db import Database as _Database
+            cls = type(db)
+            writer = getattr(cls, 'writer', None)
+            save_method = getattr(cls, 'save', None)
+            save_override = save_method is not None and (
+                not isinstance(db, _Database) or save_method is not _Database.save
+            )
+            capabilities = {
+                'reader': getattr(cls, 'reader', None) is not None,
+                'writer': writer is not None or save_override,
+                'readable': getattr(cls, 'reader', None) is not None,
+                'writable': writer is not None or save_override,
+                'iter_entries': False,
+                'iter_records': False,
+            }
+        try:
+            import importlib as _importlib
+            data_module = _importlib.import_module(type(db).__module__)
+            loader_names = sorted(
+                name for name, value in vars(data_module).items()
+                if name.startswith('load') and callable(value)
+            )
+            loaders = [f"{data_module.__name__}.{name}" for name in loader_names]
+            if not loaders:
+                loaders = [f"riplpy.{section}.load"]
+        except (ImportError, AttributeError):
+            loaders = [f"riplpy.{section}.load"]
+        capabilities['readable'] = (
+            capabilities.get('readable', False) or bool(loaders)
+        )
+        if isinstance(schema, dict):
+            schema['capabilities'] = capabilities
+
+    return {
+        'section': section,
+        'name': canonical_name,
+        'status': status,
+        'loaded': db is not None,
+        'entries': entries,
+        'readable': capabilities.get('readable'),
+        'writable': capabilities.get('writable'),
+        'capabilities': capabilities,
+        'schema': schema,
+        'loaders': loaders,
+    }
+
+
+def to_dataframe(database: str, section: str = None, *, all_fits: bool = True) -> "pandas.DataFrame":
     """Return a loaded database as a pandas DataFrame.
 
     A single uniform ML-ingestion entry point: every section's databases —
@@ -517,6 +743,7 @@ def to_dataframe(database: str, section: str = None) -> "pandas.DataFrame":
         database: Database name or 'section.database' (e.g. 'masses.ame20',
                   'gamma.experiment_slo', 'fission.bskg3').
         section: Optional section name if the database name is ambiguous.
+        all_fits: Include all source fits. Pass False to export only primary fits.
 
     Returns:
         pandas.DataFrame of the flattened entries.
@@ -542,10 +769,10 @@ def to_dataframe(database: str, section: str = None) -> "pandas.DataFrame":
             f"loaded). Load it first via riplpy.load() or the per-element "
             f"loader."
         )
-    return db.to_dataframe()
+    return db.to_dataframe(all_fits=all_fits)
 
 
-def to_records(database: str, section: str = None) -> list:
+def to_records(database: str, section: str = None, *, all_fits: bool = True) -> list:
     """Return a loaded database as a list of serialized entry dictionaries.
 
     Like :func:`to_dataframe` but returns plain JSON-serializable records
@@ -555,6 +782,7 @@ def to_records(database: str, section: str = None) -> list:
     Args:
         database: Database name or 'section.database'.
         section: Optional section name if ambiguous.
+        all_fits: Include all source fits. Pass False to export only primary fits.
 
     Returns:
         list[dict]: One serialized record per entry (per dataset for the
@@ -569,10 +797,31 @@ def to_records(database: str, section: str = None) -> list:
             f"Database '{database}' is not loaded (RIPL-3 legacy or a heavy "
             f"dataset not yet loaded). Load it first."
         )
-    return db.to_list()
+    return db.to_list(all_fits=all_fits)
 
 
-def to_numpy(database: str, section: str = None, structured: bool = True):
+def iter_records(database: str, section: str = None, flatten: bool = False, *, all_fits: bool = True):
+    """Iterate over a loaded database's records without making a full list.
+
+    Args:
+        database: Database name or ``'section.database'``.
+        section: Optional section name if the database name is ambiguous.
+        flatten: If True, yield tabular records with dotted field names.
+        all_fits: Include all source fits. Pass False to export only primary fits.
+
+    This streams records from the in-memory database. It avoids a second
+    full-size export list but does not lazily parse the original RIPL files.
+    """
+    db = get_database(database, section)
+    if db is None:
+        raise ValueError(
+            f"Database '{database}' is not loaded (it may be deferred or "
+            "absent from this RIPL release). Load it first."
+        )
+    yield from db.iter_records(flatten=flatten, all_fits=all_fits)
+
+
+def to_numpy(database: str, section: str = None, structured: bool = True, *, all_fits: bool = True):
     """Return a loaded database as a numpy array for ML/AI pipelines.
 
     A uniform numpy ingestion entry point parallel to :func:`to_dataframe`.
@@ -585,6 +834,7 @@ def to_numpy(database: str, section: str = None, structured: bool = True):
             array with every column preserved (Z/A/symbol first). If False,
             return ``(X, columns)`` where ``X`` is a dense float64 feature
             matrix of the numeric columns only.
+        all_fits: Include all source fits. Pass False to export only primary fits.
 
     Returns:
         numpy.ndarray when ``structured`` is True; otherwise a
@@ -604,40 +854,51 @@ def to_numpy(database: str, section: str = None, structured: bool = True):
             f"Database '{database}' is not loaded (RIPL-3 legacy or a heavy "
             f"dataset not yet loaded). Load it first."
         )
-    return db.to_numpy(structured=structured)
+    return db.to_numpy(structured=structured, all_fits=all_fits)
 
 
 def _resolve_nucleus(Z_or_nuclide, A=None) -> Nuclide:
     """Resolve input to a Nuclide object.
 
-    Accepts either:
-        - A Nuclide/Nucleus object directly
-        - Z and A as separate arguments
+    Accepts a Nuclide.parse selector or separate element and mass arguments.
     """
-    if isinstance(Z_or_nuclide, (Nuclide, Nucleus)):
-        return Z_or_nuclide
     if A is None:
-        raise ValueError("Must provide either a Nuclide or both Z and A")
-    return Nuclide(Z=Z_or_nuclide, A=A)
+        return Nuclide.parse(Z_or_nuclide)
+    if isinstance(Z_or_nuclide, (NucleusBase, dict, tuple, list)):
+        raise ValueError('A complete nuclide selector takes no second positional argument. '
+                         'Pass the model or wave by keyword.')
+    try:
+        mass_number = _integer_count('A', A)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError('Mass number A must be an integer. Pass the model or wave by keyword.') from exc
+    if isinstance(Z_or_nuclide, str):
+        element = Z_or_nuclide.strip()
+        return Nuclide.parse((int(element) if element.isdigit() else element, mass_number))
+    try:
+        proton_number = _integer_count('Z', Z_or_nuclide)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError('Proton number Z must be an integer or an element symbol.') from exc
+    return Nuclide.parse((proton_number, mass_number))
 
 
 def get_mass(Z_or_nuclide, A: int = None, model: str = 'ame20') -> float:
     """Get the mass excess for a nucleus from a specified mass model.
 
     Args:
-        Z_or_nuclide: Either a Nuclide/Nucleus object, or the atomic number Z
-        A: Mass number (required if Z_or_nuclide is an integer)
+        Z_or_nuclide: A Nuclide.parse selector, or an element when A is supplied.
+        A: Mass number when supplying the element separately.
         model: Mass model to use. Options: 'ame20', 'frdm12', 'frdm95',
                'hfb14', 'hfb27', 'bskg3', 'd1m'. Default: 'ame20'
 
     Returns:
-        Mass excess in MeV
+        Mass excess in MeV, or None if the table lists the nucleus without one.
+        The theoretical tables do so for about 100 light nuclei.
 
     Examples:
         >>> riplpy.get_mass(82, 208)  # Using Z, A
         -21.749
         >>> riplpy.get_mass(Nuclide(Z=82, A=208), model='frdm12')
-        -21.352
+        -20.920
 
     Raises:
         ValueError: If the model is not recognized
@@ -649,7 +910,13 @@ def get_mass(Z_or_nuclide, A: int = None, model: str = 'ame20') -> float:
         raise ValueError(f"Unknown mass model '{model}'. Available: {list(masses.MASS_MODELS.keys())}")
 
     db_name, field = masses.MASS_MODELS[model]
-    db = getattr(masses.db, db_name)
+    db = getattr(masses.db, db_name, None)
+    if db is None:
+        from riplpy.exceptions import NucleusNotFoundError
+        raise NucleusNotFoundError(
+            f"Mass model '{model}' database not loaded. Call riplpy.masses.load() "
+            "or use RiplLibrary.open().dataset() for an on-demand lookup."
+        )
     entry = db.get(n)
     return getattr(entry, field)
 
@@ -658,8 +925,8 @@ def get_mass_entry(Z_or_nuclide, A: int = None, model: str = 'ame20') -> object:
     """Get the full mass entry for a nucleus from a specified mass model.
 
     Args:
-        Z_or_nuclide: Either a Nuclide/Nucleus object, or the atomic number Z
-        A: Mass number (required if Z_or_nuclide is an integer)
+        Z_or_nuclide: A Nuclide.parse selector, or an element when A is supplied.
+        A: Mass number when supplying the element separately.
         model: Mass model to use. Options: 'ame20', 'frdm12', 'frdm95',
                'hfb14', 'hfb27', 'bskg3', 'd1m'. Default: 'ame20'
 
@@ -676,7 +943,14 @@ def get_mass_entry(Z_or_nuclide, A: int = None, model: str = 'ame20') -> object:
         raise ValueError(f"Unknown mass model '{model}'. Available: {list(masses.MASS_MODELS.keys())}")
 
     db_name, _ = masses.MASS_MODELS[model]
-    db = getattr(masses.db, db_name)
+    db = getattr(masses.db, db_name, None)
+
+    if db is None:
+        from riplpy.exceptions import NucleusNotFoundError
+        raise NucleusNotFoundError(
+            f"Mass model '{model}' database not loaded. Call riplpy.masses.load() "
+            "or use RiplLibrary.open().dataset() for an on-demand lookup."
+        )
     return db.get(n)
 
 
@@ -684,8 +958,8 @@ def get_level_density(Z_or_nuclide, A: int = None, model: str = 'egsm') -> objec
     """Get level density parameters for a nucleus from a specified model.
 
     Args:
-        Z_or_nuclide: Either a Nuclide/Nucleus object, or the atomic number Z
-        A: Mass number (required if Z_or_nuclide is an integer)
+        Z_or_nuclide: A Nuclide.parse selector, or an element when A is supplied.
+        A: Mass number when supplying the element separately.
         model: Level density model. RIPL-4 options: 'egsm', 'egsm_norm',
                'bsk14_comb', 'bskg3_comb', 'qrpabe', 'thfb_comb'. RIPL-3
                legacy options (full RIPL distribution only): 'bsfg', 'ct',
@@ -704,12 +978,22 @@ def get_level_density(Z_or_nuclide, A: int = None, model: str = 'egsm') -> objec
         raise ValueError(f"Unknown level density model '{model}'. Available: {list(densities.LEVEL_DENSITY_MODELS.keys())}")
 
     from riplpy.exceptions import NucleusNotFoundError
-    db = getattr(densities.db, densities.LEVEL_DENSITY_MODELS[model])
+    db = getattr(densities.db, densities.LEVEL_DENSITY_MODELS[model], None)
+
     if db is None:
         raise NucleusNotFoundError(
             f"Level density model '{model}' database not loaded (data file missing)"
         )
-    return db.get(n)
+    return db.get(_level_density_key(n, model))
+
+
+def _level_density_key(n, model: str) -> object:
+    """Return the lookup key of a level-density model for a nuclide.
+
+    The EGSM normalization table holds one factor per element, so it is keyed
+    by element. Every other model is keyed by nuclide.
+    """
+    return collections.Element(Z=n.Z) if model == 'egsm_norm' else n
 
 
 def _gdr_database(model: str):
@@ -745,14 +1029,14 @@ def get_gdr(Z_or_nuclide, A: int = None, model: str = 'auto') -> object:
     """Get Giant Dipole Resonance (GDR) parameters for a nucleus.
 
     Args:
-        Z_or_nuclide: Either a Nuclide/Nucleus object, or the atomic number Z
-        A: Mass number (required if Z_or_nuclide is an integer)
+        Z_or_nuclide: A Nuclide.parse selector, or an element when A is supplied.
+        A: Mass number when supplying the element separately.
         model: GDR parameter source. Options:
                'smlo' / 'slo' -- RIPL-4 experiment + systematics tables (8980
                nuclei); entry.In is 1 for a recommended experimental value
                and 0 for a systematics value.
                'exp_smlo' / 'exp_slo' -- RIPL-4 recommended experimental fits
-               only (157 nuclei), with uncertainties and fitted energy range.
+               only (163 nuclei), with uncertainties and fitted energy range.
                'theory' -- RIPL-3 theoretical table (full RIPL-3 distribution
                only).
                'auto' (default) -- 'theory' if that table is loaded, else
@@ -781,8 +1065,8 @@ def get_resonance(Z_or_nuclide, A: int = None, wave: str = 's') -> object:
     """Get resonance parameters for a nucleus.
 
     Args:
-        Z_or_nuclide: Either a Nuclide/Nucleus object, or the atomic number Z
-        A: Mass number (required if Z_or_nuclide is an integer)
+        Z_or_nuclide: A Nuclide.parse selector, or an element when A is supplied.
+        A: Mass number when supplying the element separately.
         wave: Resonance type - 's' (s-wave) or 'p' (p-wave). Default: 's'
 
     Returns:
@@ -799,19 +1083,17 @@ def get_resonance(Z_or_nuclide, A: int = None, wave: str = 's') -> object:
     n = _resolve_nucleus(Z_or_nuclide, A)
 
     if wave == 's':
-        wave_db = resonances.db.swave
+        wave_db = getattr(resonances.db, 'swave', None)
     elif wave == 'p':
-        wave_db = resonances.db.pwave
+        wave_db = getattr(resonances.db, 'pwave', None)
     else:
         raise ValueError(f"Unknown wave type '{wave}'. Available: 's', 'p'")
 
     if wave_db is None:
         raise RiplFileNotFoundError(
-            f"The {wave}-wave resonance database is not loaded. The RIPL-4 "
-            f"file (resonances_L{0 if wave == 's' else 1}.dat) was not found "
-            f"at the configured path; the legacy RIPL-3 "
-            f"resonances{0 if wave == 's' else 1}.dat format is not supported. "
-            f"Point RIPL_LOCATION at a RIPL-4 (github-layout) tree."
+            f"The {wave}-wave resonance database is not loaded. Call "
+            "riplpy.resonances.load() or use RiplLibrary.open().dataset() "
+            "for an on-demand lookup."
         )
     return wave_db.get(n)
 
@@ -820,8 +1102,8 @@ def get_fission_barrier(Z_or_nuclide, A: int = None, model: str = 'empirical') -
     """Get fission barrier parameters for a nucleus.
 
     Args:
-        Z_or_nuclide: Either a Nuclide/Nucleus object, or the atomic number Z
-        A: Mass number (required if Z_or_nuclide is an integer)
+        Z_or_nuclide: A Nuclide.parse selector, or an element when A is supplied.
+        A: Mass number when supplying the element separately.
         model: Barrier model. Options: 'empirical', 'empirical_new', 'empire',
                'hfb', 'bskg3'. Default: 'empirical'
 
@@ -838,7 +1120,8 @@ def get_fission_barrier(Z_or_nuclide, A: int = None, model: str = 'empirical') -
         raise ValueError(f"Unknown fission barrier model '{model}'. Available: {list(fission.BARRIER_MODELS.keys())}")
 
     from riplpy.exceptions import NucleusNotFoundError
-    db = getattr(fission.db, fission.BARRIER_MODELS[model])
+    db = getattr(fission.db, fission.BARRIER_MODELS[model], None)
+
     if db is None:
         raise NucleusNotFoundError(
             f"Fission barrier model '{model}' database not loaded (data file missing)"
@@ -847,27 +1130,27 @@ def get_fission_barrier(Z_or_nuclide, A: int = None, model: str = 'empirical') -
 
 
 def _normalize_nuclei_list(nuclei: list) -> list:
-    """Convert a list of nuclei specifications to Nuclide objects.
+    """Resolve the selectors accepted by the scalar getters.
 
-    Accepts:
-        - Nuclide/Nucleus objects
-        - Tuples of (Z, A)
-        - Lists of [Z, A]
-
-    Args:
-        nuclei: List of nuclei in any supported format
-
-    Returns:
-        List of Nuclide objects
+    Raises:
+        ValueError: If ``nuclei`` is one nuclide. A pair such as (82, 208) would
+            otherwise be read as two ZA codes, both with Z = 0.
     """
+    single = isinstance(nuclei, (str, int, NucleusBase)) or (
+        isinstance(nuclei, dict) and not {'Z', 'sym'}.isdisjoint(nuclei))
+    if isinstance(nuclei, (tuple, list)) and len(nuclei) == 2:
+        first, second = nuclei
+        first, second = _plain_integer(first), _plain_integer(second)
+        single = single or (type(second) is int and second < 1000 and (
+            type(first) is int and first < 1000 or isinstance(first, str) and first.strip().isalpha()))
+    if single:
+        raise ValueError(f'Pass a list of nuclides, such as [(82, 208)], not the single nuclide {nuclei!r}.')
     result = []
     for item in nuclei:
-        if isinstance(item, (Nuclide, Nucleus)):
-            result.append(item)
-        elif isinstance(item, (tuple, list)) and len(item) >= 2:
-            result.append(Nuclide(Z=item[0], A=item[1]))
+        if type(item) in (tuple, list) and len(item) == 2:
+            result.append(_resolve_nucleus(item[0], item[1]))
         else:
-            raise ValueError(f"Cannot convert {item} to Nuclide. Expected Nuclide, (Z, A) tuple, or [Z, A] list.")
+            result.append(_resolve_nucleus(item))
     return result
 
 
@@ -875,10 +1158,7 @@ def get_masses(nuclei: list, model: str = 'ame20', skip_missing: bool = False) -
     """Get mass excess values for multiple nuclei.
 
     Args:
-        nuclei: List of nuclei. Each element can be:
-                - A Nuclide/Nucleus object
-                - A tuple (Z, A)
-                - A list [Z, A]
+        nuclei: List of selectors accepted by Nuclide.parse.
         model: Mass model to use. Options: 'ame20', 'frdm12', 'frdm95',
                'hfb14', 'hfb27', 'bskg3', 'd1m'. Default: 'ame20'
         skip_missing: If True, skip nuclei not in the database.
@@ -888,9 +1168,9 @@ def get_masses(nuclei: list, model: str = 'ame20', skip_missing: bool = False) -
         Dictionary mapping Nuclide -> mass excess (MeV)
 
     Examples:
-        >>> nuclei = [Nuclide(82, 208), Nuclide(82, 206), (82, 204)]
+        >>> nuclei = [Nuclide(Z=82, A=208), 'Pb-206', (82, 204)]
         >>> masses = riplpy.get_masses(nuclei, model='ame20')
-        >>> masses[Nuclide(82, 208)]
+        >>> masses[Nuclide(Z=82, A=208)]
         -21.749
 
         >>> # Using tuples for convenience
@@ -902,13 +1182,21 @@ def get_masses(nuclei: list, model: str = 'ame20', skip_missing: bool = False) -
     """
     from riplpy.exceptions import NucleusNotFoundError
 
+    nuclide_list = _normalize_nuclei_list(nuclei)
     if model not in masses.MASS_MODELS:
         raise ValueError(f"Unknown mass model '{model}'. Available: {list(masses.MASS_MODELS.keys())}")
 
     db_name, field = masses.MASS_MODELS[model]
-    db = getattr(masses.db, db_name)
+    db = getattr(masses.db, db_name, None)
 
-    nuclide_list = _normalize_nuclei_list(nuclei)
+    if db is None:
+        from riplpy.exceptions import NucleusNotFoundError
+        if skip_missing:
+            return {}
+        raise NucleusNotFoundError(
+            f"Mass model '{model}' database not loaded (data file missing)"
+        )
+
     result = {}
 
     for n in nuclide_list:
@@ -929,10 +1217,7 @@ def get_mass_entries(nuclei: list, model: str = 'ame20', skip_missing: bool = Fa
     """Get full mass entries for multiple nuclei.
 
     Args:
-        nuclei: List of nuclei. Each element can be:
-                - A Nuclide/Nucleus object
-                - A tuple (Z, A)
-                - A list [Z, A]
+        nuclei: List of selectors accepted by Nuclide.parse.
         model: Mass model to use. Options: 'ame20', 'frdm12', 'frdm95',
                'hfb14', 'hfb27', 'bskg3', 'd1m'. Default: 'ame20'
         skip_missing: If True, skip nuclei not in the database.
@@ -944,7 +1229,7 @@ def get_mass_entries(nuclei: list, model: str = 'ame20', skip_missing: bool = Fa
     Examples:
         >>> nuclei = [(82, 208), (82, 206), (82, 204)]
         >>> entries = riplpy.get_mass_entries(nuclei)
-        >>> entries[Nuclide(82, 208)].Mexp
+        >>> entries[Nuclide(Z=82, A=208)].Mexp
         -21.749
 
     Raises:
@@ -953,13 +1238,20 @@ def get_mass_entries(nuclei: list, model: str = 'ame20', skip_missing: bool = Fa
     """
     from riplpy.exceptions import NucleusNotFoundError
 
+    nuclide_list = _normalize_nuclei_list(nuclei)
     if model not in masses.MASS_MODELS:
         raise ValueError(f"Unknown mass model '{model}'. Available: {list(masses.MASS_MODELS.keys())}")
 
     db_name, _ = masses.MASS_MODELS[model]
-    db = getattr(masses.db, db_name)
+    db = getattr(masses.db, db_name, None)
 
-    nuclide_list = _normalize_nuclei_list(nuclei)
+    if db is None:
+        if skip_missing:
+            return {}
+        raise NucleusNotFoundError(
+            f"Mass model '{model}' database not loaded (data file missing)"
+        )
+
     result = {}
 
     for n in nuclide_list:
@@ -978,10 +1270,7 @@ def get_level_densities(nuclei: list, model: str = 'egsm', skip_missing: bool = 
     """Get level density parameters for multiple nuclei.
 
     Args:
-        nuclei: List of nuclei. Each element can be:
-                - A Nuclide/Nucleus object
-                - A tuple (Z, A)
-                - A list [Z, A]
+        nuclei: List of selectors accepted by Nuclide.parse.
         model: Level density model. RIPL-4 options: 'egsm', 'egsm_norm',
                'bsk14_comb', 'bskg3_comb', 'qrpabe', 'thfb_comb'. RIPL-3
                legacy options (full RIPL distribution only): 'bsfg', 'ct',
@@ -1002,26 +1291,24 @@ def get_level_densities(nuclei: list, model: str = 'egsm', skip_missing: bool = 
     """
     from riplpy.exceptions import NucleusNotFoundError
 
+    nuclide_list = _normalize_nuclei_list(nuclei)
     if model not in densities.LEVEL_DENSITY_MODELS:
         raise ValueError(f"Unknown level density model '{model}'. Available: {list(densities.LEVEL_DENSITY_MODELS.keys())}")
 
-    db = getattr(densities.db, densities.LEVEL_DENSITY_MODELS[model])
+    db = getattr(densities.db, densities.LEVEL_DENSITY_MODELS[model], None)
 
-    nuclide_list = _normalize_nuclei_list(nuclei)
-    result = {}
-
-    # The underlying database may be ``None`` if the backing data file is
-    # absent from this RIPL layout. Honour ``skip_missing`` in that case.
     if db is None:
         if skip_missing:
-            return result
+            return {}
         raise NucleusNotFoundError(
             f"Level density model '{model}' database not loaded (data file missing)"
         )
 
+    result = {}
+
     for n in nuclide_list:
         try:
-            result[n] = db.get(n)
+            result[n] = db.get(_level_density_key(n, model))
         except KeyError:
             # NucleusNotFoundError subclasses KeyError; a few Database
             # subclasses still raise the plain KeyError.
@@ -1031,14 +1318,11 @@ def get_level_densities(nuclei: list, model: str = 'egsm', skip_missing: bool = 
     return result
 
 
-def get_gdrs(nuclei: list, skip_missing: bool = False, model: str = 'auto') -> dict:
+def get_gdrs(nuclei: list, *, model: str = 'auto', skip_missing: bool = False) -> dict:
     """Get Giant Dipole Resonance (GDR) parameters for multiple nuclei.
 
     Args:
-        nuclei: List of nuclei. Each element can be:
-                - A Nuclide/Nucleus object
-                - A tuple (Z, A)
-                - A list [Z, A]
+        nuclei: List of selectors accepted by Nuclide.parse.
         skip_missing: If True, skip nuclei not in the database, and return
                       an empty dict if the model's database is not loaded.
                       If False (default), raise NucleusNotFoundError.
@@ -1084,10 +1368,7 @@ def get_resonances(nuclei: list, wave: str = 's', skip_missing: bool = False) ->
     """Get resonance parameters for multiple nuclei.
 
     Args:
-        nuclei: List of nuclei. Each element can be:
-                - A Nuclide/Nucleus object
-                - A tuple (Z, A)
-                - A list [Z, A]
+        nuclei: List of selectors accepted by Nuclide.parse.
         wave: Resonance type - 's' (s-wave) or 'p' (p-wave). Default: 's'
         skip_missing: If True, skip nuclei not in the database.
                       If False (default), raise NucleusNotFoundError.
@@ -1105,14 +1386,22 @@ def get_resonances(nuclei: list, wave: str = 's', skip_missing: bool = False) ->
     """
     from riplpy.exceptions import NucleusNotFoundError
 
+    nuclide_list = _normalize_nuclei_list(nuclei)
     if wave == 's':
-        db = resonances.db.swave
+        db = getattr(resonances.db, 'swave', None)
     elif wave == 'p':
-        db = resonances.db.pwave
+        db = getattr(resonances.db, 'pwave', None)
     else:
         raise ValueError(f"Unknown wave type '{wave}'. Available: 's', 'p'")
 
-    nuclide_list = _normalize_nuclei_list(nuclei)
+    if db is None:
+        from riplpy.exceptions import RiplFileNotFoundError
+        if skip_missing:
+            return {}
+        raise RiplFileNotFoundError(
+            f"The {wave}-wave resonance database is not loaded (data file missing)"
+        )
+
     result = {}
 
     for n in nuclide_list:
@@ -1131,10 +1420,7 @@ def get_fission_barriers(nuclei: list, model: str = 'empirical', skip_missing: b
     """Get fission barrier parameters for multiple nuclei.
 
     Args:
-        nuclei: List of nuclei. Each element can be:
-                - A Nuclide/Nucleus object
-                - A tuple (Z, A)
-                - A list [Z, A]
+        nuclei: List of selectors accepted by Nuclide.parse.
         model: Barrier model. Options: 'empirical', 'empirical_new', 'empire',
                'hfb', 'bskg3'. Default: 'empirical'
         skip_missing: If True, skip nuclei not in the database.
@@ -1153,20 +1439,20 @@ def get_fission_barriers(nuclei: list, model: str = 'empirical', skip_missing: b
     """
     from riplpy.exceptions import NucleusNotFoundError
 
+    nuclide_list = _normalize_nuclei_list(nuclei)
     if model not in fission.BARRIER_MODELS:
         raise ValueError(f"Unknown fission barrier model '{model}'. Available: {list(fission.BARRIER_MODELS.keys())}")
 
-    db = getattr(fission.db, fission.BARRIER_MODELS[model])
-
-    nuclide_list = _normalize_nuclei_list(nuclei)
-    result = {}
+    db = getattr(fission.db, fission.BARRIER_MODELS[model], None)
 
     if db is None:
         if skip_missing:
-            return result
+            return {}
         raise NucleusNotFoundError(
             f"Fission barrier model '{model}' database not loaded (data file missing)"
         )
+
+    result = {}
 
     for n in nuclide_list:
         try:
@@ -1180,11 +1466,22 @@ def get_fission_barriers(nuclei: list, model: str = 'empirical', skip_missing: b
     return result
 
 
+def _optical_table(name: str) -> object:
+    """Return a loaded optical table, or say how to load it."""
+    table = getattr(optical.db, name, None)
+    if table is None:
+        from riplpy.exceptions import RiplFileNotFoundError
+        raise RiplFileNotFoundError(
+            f"The optical {name} are not loaded. Call riplpy.optical.load() first. If you did, "
+            "their file is missing from this RIPL installation.")
+    return table
+
+
 def get_omp(iref: int) -> object:
     """Get an optical model potential by its reference number.
 
     Args:
-        iref: Reference number of the potential (1-2500+)
+        iref: Library number of the potential, as listed by list_omps()
 
     Returns:
         SphericalOMP or CoupledChannelOMP object
@@ -1192,9 +1489,9 @@ def get_omp(iref: int) -> object:
     Examples:
         >>> pot = riplpy.get_omp(2405)
         >>> print(pot.projectile)
-        'n'
+        n
         >>> print(pot.header.author)
-        'Koning'
+        A.J.Koning, J.P.Delaroche
 
     Raises:
         KeyError: If the potential is not found
@@ -1202,7 +1499,7 @@ def get_omp(iref: int) -> object:
     Note:
         The optical database must be loaded first via riplpy.load()
     """
-    return optical.db.potentials.get(iref)
+    return _optical_table('potentials').get(iref)
 
 
 def list_omps(projectile: str = None) -> list:
@@ -1223,7 +1520,7 @@ def list_omps(projectile: str = None) -> list:
     Note:
         The optical database must be loaded first via riplpy.load()
     """
-    db = optical.db.potentials
+    db = _optical_table('potentials')
     if projectile is not None:
         db = db.filter_by_projectile(projectile)
     return list(db.data.keys())
@@ -1235,19 +1532,22 @@ def find_omp(projectile: str, Z: int, A: int, E: float = None) -> list:
     Args:
         projectile: Projectile type: 'n', 'p', 'd', 't', 'He3' (or '3He', 'h',
                     'helion'), 'a' (or 'alpha', '4He')
-        Z: Target atomic number
+        Z: Target atomic number or element symbol
         A: Target mass number
         E: Optional projectile energy in MeV. If provided, filters to
            potentials valid at this energy.
 
     Returns:
-        List of matching OMP objects, sorted by relevance
+        List of matching OMP objects in database source order. The match uses
+        the Z, A and E ranges stated in the library. A coupled-channel potential
+        can list levels for only some nuclides in its range: check
+        ``pot.get_isotope(Z, A)`` before using it.
 
     Examples:
         >>> # Find neutron potentials for Pb-208
         >>> pots = riplpy.find_omp('n', 82, 208)
         >>> print(len(pots))
-        15
+        18
 
         >>> # Find potentials valid at 14 MeV
         >>> pots = riplpy.find_omp('n', 82, 208, E=14.0)
@@ -1255,16 +1555,23 @@ def find_omp(projectile: str, Z: int, A: int, E: float = None) -> list:
     Note:
         The optical database must be loaded first via riplpy.load()
     """
-    return optical.db.potentials.find_for_reaction(projectile, Z, A, E)
+    n = _resolve_nucleus(Z, A)
+    return _optical_table('potentials').find_for_reaction(projectile, n.Z, n.A, E)
 
 
 def get_deformation(Z: int, A: int, Ex: float = 0.0, L: int = 2) -> object:
-    """Get nuclear deformation parameter.
+    """Get the first listed deformation parameter of a level.
+
+    The source file often reports several values for one level. This function
+    returns the first row in the file, which is not a recommendation. Use
+    get_deformations() to compare every reported value and its source.
 
     Args:
-        Z: Atomic number
+        Z: Atomic number or element symbol
         A: Mass number
-        Ex: Excitation energy in MeV (default 0.0 for low-lying states)
+        Ex: Excitation energy in MeV. The nearest level within 10 keV is used.
+            Most rows belong to excited levels, so the default of 0.0 rarely
+            matches. The error message lists the levels of the nuclide.
         L: Deformation order (2 for quadrupole, 3 for octupole). Default: 2
 
     Returns:
@@ -1274,7 +1581,7 @@ def get_deformation(Z: int, A: int, Ex: float = 0.0, L: int = 2) -> object:
         >>> # Get quadrupole deformation for Pu-239
         >>> deform = riplpy.get_deformation(94, 239)
         >>> print(deform.beta)
-        0.3699
+        0.369903
 
         >>> # Get excited state deformation for U-238
         >>> deform = riplpy.get_deformation(92, 238, Ex=0.045)
@@ -1285,24 +1592,54 @@ def get_deformation(Z: int, A: int, Ex: float = 0.0, L: int = 2) -> object:
     Note:
         The optical database must be loaded first via riplpy.load().
         The database contains excited-level deformations derived from
-        experiments. Use get_for_nucleus() for all available entries.
+        experiments.
     """
-    return optical.db.deformations.get(Z, A, Ex, L)
+    n = _resolve_nucleus(Z, A)
+    return _optical_table('deformations').get(n.Z, n.A, Ex, L)
+
+
+def get_deformations(Z: int, A: int, Ex: float = None, L: int = None) -> list:
+    """Get every reported deformation parameter of a nucleus, one per source.
+
+    Args:
+        Z: Atomic number or element symbol
+        A: Mass number
+        Ex: Excitation energy in MeV. Rows within 10 keV are returned. None
+            (the default) returns all levels.
+        L: Deformation order (2 for quadrupole, 3 for octupole). None (the
+            default) returns both.
+
+    Returns:
+        List of DeformationEntry objects in file order, empty when there is no
+        matching row
+
+    Examples:
+        >>> for d in riplpy.get_deformations(6, 12, Ex=9.641, L=3):
+        ...     print(d.beta, d.reference)
+        0.4 JENDL-3.2
+        0.831482 Kibedi
+
+    Note:
+        The optical database must be loaded first via riplpy.load().
+    """
+    n = _resolve_nucleus(Z, A)
+    return _optical_table('deformations').get_all(n.Z, n.A, Ex, L)
 
 
 def get_omp_reference(ref_num: int) -> object:
     """Get bibliographic reference for an optical model potential.
 
     Args:
-        ref_num: Reference number
+        ref_num: Number in the list of references. It is not the number of the
+            potential (iref), whose reference is in ``get_omp(iref).header``.
 
     Returns:
         Reference object with citation text
 
     Examples:
-        >>> ref = riplpy.get_omp_reference(100)
+        >>> ref = riplpy.get_omp_reference(99)
         >>> print(ref.citation)
-        'A.J.Koning and J.P.Delaroche, Nucl.Phys. A713 (2003) 231'
+        A.J.Koning, J.P.Delaroche, Nucl. Phys. A713, 231 (2003) [Global potential].
         >>> print(ref.year)
         2003
 
@@ -1312,4 +1649,4 @@ def get_omp_reference(ref_num: int) -> object:
     Note:
         The optical database must be loaded first via riplpy.load()
     """
-    return optical.db.references.get(ref_num)
+    return _optical_table('references').get(ref_num)

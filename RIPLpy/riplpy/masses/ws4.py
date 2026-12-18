@@ -26,9 +26,6 @@ from typing import ClassVar as _ClassVar
 # Functools
 from functools import partial as _partial
 
-# Logging
-import logging as _logging
-
 # Fortran format
 import fortranformat as _ff
 
@@ -37,9 +34,6 @@ import riplpy.config as _config
 import riplpy.collections as _c
 import riplpy.db as _db
 from . import core as _core
-
-# Module logger
-_logger = _logging.getLogger(__name__)
 
 # ========================
 
@@ -60,17 +54,31 @@ writer = _ff.FortranRecordWriter(FORTRAN_FORMAT)
 
 # ========================
 
+def _shell_correction(n, Mth, column):
+    """Return the Esh column unless it holds minus the binding energy.
+
+    The readme defines the column as the shell correction energy. In the RIPL-4
+    file of 18 April 2024 all 10237 values equal minus the binding energy
+    implied by Mth, to within 0.02 MeV. For 208Pb that is -1635.958 MeV.
+    """
+    if column is None or Mth is None:
+        return column
+    binding = n.Z * 7.28897 + n.N * 8.07132 - Mth  # H and n mass excesses [MeV]
+    return None if abs(column + binding) < 1.0 else column
+
+
 def read_ascii_file(fpath: str) -> dict:
     """Read data from an ASCII file and return a dictionary."""
     data_dict = {}
+    unreadable = 0
 
-    with open(fpath, 'r', encoding='utf-8', errors='replace') as fp:
-        for line in fp.readlines():
+    with _db.open_input(fpath) as fp:
+        for line in _db.table_lines(fp):
             # Skip header or empty lines
             if line.startswith("#") or not line.strip():
                 continue
             try:
-                data = reader.read(line)
+                data = _db.read_fortran_record(reader, line)
                 Z, A = data[0], data[1]
                 n = _c.Nuclide(Z=Z, A=A)
                 package = {
@@ -79,40 +87,42 @@ def read_ascii_file(fpath: str) -> dict:
                     'Mexp': data[4],
                     'Err': data[5],
                     'Mth': data[6],
-                    'Esh': data[7],
+                    'Esh': _shell_correction(n, data[6], data[7]),
                     'beta2': data[8],
                     'beta4': data[9],
                     'beta6': data[10],
+                    'Esh_column': data[7],
                 }
                 data_dict[n] = package
-            except Exception as e:
-                _logger.warning("Failed to parse line: %s. Error: %s", line.strip(), e)
+            except (ValueError, TypeError):
+                unreadable += 1
+    _db.warn_unreadable_rows(fpath, unreadable)
     return data_dict
 
 
 def write_ascii_file(fpath: str, data: dict) -> None:
     """Write ASCII file given a filename and a data dictionary."""
-    with open(fpath, 'w', encoding='utf-8') as fp:
+    with _db.open_output(fpath) as fp:
         # Write the header line
         fp.write(FILE_HEADER)
         for n, entry in data.items():
-            try:
-                line = (
-                    n.Z,
-                    n.A,
-                    n.symbol,
-                    entry.flag,
-                    entry.Mexp,
-                    entry.Err,
-                    entry.Mth,
-                    entry.Esh,
-                    entry.beta2,
-                    entry.beta4,
-                    entry.beta6,
-                )
-                fp.write(writer.write(line) + "\n")
-            except Exception as e:
-                _logger.warning("Failed to write entry: %s. Error: %s", entry, e)
+            Esh = entry.Esh
+            if Esh is None and _shell_correction(n, entry.Mth, entry.Esh_column) is None:
+                Esh = entry.Esh_column  # Minus the binding energy, as printed.
+            line = (
+                n.Z,
+                n.A,
+                _db.table_symbol(n),
+                entry.flag,
+                entry.Mexp,
+                entry.Err,
+                entry.Mth,
+                Esh,
+                entry.beta2,
+                entry.beta4,
+                entry.beta6,
+            )
+            fp.write(_db.write_fortran_record(writer, line) + "\n")
 
 
 @_dataclass
@@ -128,10 +138,12 @@ class Entry(_db.NuclideDatabaseEntry):
         Mexp: Experimental mass excess [MeV]
         Err: Uncertainty on mass excess [MeV]
         Mth: Calculated WS4 mass excess [MeV]
-        Esh: Shell correction energy [MeV]
+        Esh: Shell correction energy [MeV]. None when the source column holds
+            minus the binding energy, as in the RIPL-4 file
         beta2: Quadrupole deformation
         beta4: Hexadecapole deformation
         beta6: Hexacontatetrapole deformation
+        Esh_column: Number printed in the source column labeled Esh [MeV]
     """
     n      : _c.Nuclide = None
     flag   : int = None
@@ -142,6 +154,7 @@ class Entry(_db.NuclideDatabaseEntry):
     beta2  : float = None
     beta4  : float = None
     beta6  : float = None
+    Esh_column: float = None
 
     # Field descriptions for help/info display
     _field_info: _ClassVar[dict] = {
@@ -150,10 +163,11 @@ class Entry(_db.NuclideDatabaseEntry):
         'Mexp': 'Experimental mass excess [MeV]',
         'Err': 'Uncertainty on mass excess [MeV]',
         'Mth': 'Calculated WS4 mass excess [MeV]',
-        'Esh': 'Shell correction energy [MeV]',
+        'Esh': 'Shell correction energy, null where the source column holds minus the binding energy [MeV]',
         'beta2': 'Quadrupole deformation',
         'beta4': 'Hexadecapole deformation',
         'beta6': 'Hexacontatetrapole deformation',
+        'Esh_column': 'Number printed in the source column labeled Esh [MeV]',
     }
 
     @classmethod
@@ -169,6 +183,7 @@ class Entry(_db.NuclideDatabaseEntry):
             beta2=data['beta2'],
             beta4=data['beta4'],
             beta6=data['beta6'],
+            Esh_column=data.get('Esh_column'),
         )
 
 

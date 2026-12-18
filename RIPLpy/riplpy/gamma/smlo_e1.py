@@ -34,6 +34,7 @@ import riplpy.collections as _c
 import riplpy.db as _db
 from riplpy.config import resolve_directory as _resolve_directory
 from riplpy.gamma import _layout as _layout
+from riplpy.integrity import is_checksum_file as _is_checksum_file
 
 # Module logger
 _logger = _logging.getLogger(__name__)
@@ -80,8 +81,12 @@ def _parse_zheader(line: str) -> tuple[int, int] | None:
     return Z, A
 
 
+# Most deformed and many spherical nuclei have a second resonance peak.
+_PARAMETERS = ('Er1', 'Wr1', 'S1', 'Er2', 'Wr2', 'S2', 'beta')
+
+
 def _parse_parameters(line: str) -> dict:
-    """Parse the ``# Parameters: Er1 = ..., Wr1 = ..., S1 = ..., beta = ...``."""
+    """Parse ``# Parameters: Er1 = ..., Wr1 = ..., S1 = ..., [Er2 = ...,] beta = ...``."""
     out: dict = {}
     chunk = line.replace('#', '').replace(',', ' ')
     tokens = chunk.split()
@@ -90,16 +95,10 @@ def _parse_parameters(line: str) -> dict:
         tok = tokens[i]
         if tok.endswith('=') and i + 1 < len(tokens):
             key = tok[:-1].strip()
-            try:
-                out[key] = float(tokens[i + 1])
-            except ValueError:
-                pass
+            out[key] = float(tokens[i + 1])
             i += 2
-        elif tok in ('Er1', 'Wr1', 'S1', 'beta') and i + 2 < len(tokens) and tokens[i + 1] == '=':
-            try:
-                out[tok] = float(tokens[i + 2])
-            except ValueError:
-                pass
+        elif tok in _PARAMETERS and i + 2 < len(tokens) and tokens[i + 1] == '=':
+            out[tok] = float(tokens[i + 2])
             i += 3
         else:
             i += 1
@@ -112,23 +111,24 @@ def _parse_temperature_labels(line: str) -> list[str]:
 
 def read_ascii_file(fpath: str) -> dict:
     """Read a single SMLO E1 per-nucleus file."""
-    with open(fpath, 'r', encoding='utf-8', errors='replace') as fp:
-        lines = fp.readlines()
+    with _db.open_input(fpath) as fp:
+        lines = _db.table_lines(fp)
 
     Z = A = None
     params: dict = {}
     labels: list[str] = []
+    announced = unreadable = 0
     U = []
     fE1_T = []
     for raw in lines:
         line = raw.rstrip('\n')
-        if not line.strip():
-            continue
         stripped = line.lstrip()
         if stripped.startswith('#'):
             zheader = _parse_zheader(line)
             if zheader is not None and Z is None:
                 Z, A = zheader
+            if 'No. of entries:' in line:
+                announced = int(line.split(':')[1])
             if 'Parameters' in line:
                 params = _parse_parameters(line)
             if 'T=' in line:
@@ -136,17 +136,17 @@ def read_ascii_file(fpath: str) -> dict:
                 if lbls:
                     labels = lbls
             continue
-        parts = line.split()
         try:
-            energy = float(parts[0])
-        except (ValueError, IndexError):
-            continue
-        try:
-            row = [float(x) for x in parts[1:]]
+            energy, *row = map(float, line.split())
         except ValueError:
+            unreadable += 1
+            continue
+        if labels and len(row) != len(labels):
+            unreadable += 1
             continue
         U.append(energy)
         fE1_T.append(row)
+    _db.warn_unreadable_rows(fpath, max(unreadable, announced - len(U)))
 
     # Fallback to filename if header parsing failed
     if Z is None or A is None:
@@ -161,7 +161,7 @@ def read_ascii_file(fpath: str) -> dict:
     pkt = {
         'n': n, 'U': U, 'fE1': fE1, 'fE1_T': fE1_T, 'T': labels,
     }
-    pkt.update({k: params[k] for k in ('Er1', 'Wr1', 'S1', 'beta') if k in params})
+    pkt.update({k: params.get(k) for k in _PARAMETERS})
     return {n: pkt}
 
 
@@ -169,14 +169,17 @@ class Entry(_db.PacketEntry):
     """A SMLO E1 photoabsorption photon strength function entry."""
 
     _field_info = {
-        'n': 'Target nucleus',
+        'n': 'Nuclide whose photon strength is tabulated',
         'U': 'Photon-energy grid [MeV]',
         'fE1': 'Cold-nucleus (T=0) E1 photon strength function [MeV^-3]',
         'fE1_T': 'Per-temperature E1 strength rows (rows = U, cols = T) [MeV^-3]',
-        'T': 'Temperature column labels (T=0.0..2.0 MeV)',
-        'Er1': 'SMLO Lorentzian peak energy [MeV]',
-        'Wr1': 'SMLO Lorentzian width [MeV]',
-        'S1': 'SMLO Lorentzian strength [TRK units]',
+        'T': 'Column labels of fE1_T: nuclear temperature from T=0.0 to T=2.0, in MeV',
+        'Er1': 'Energy of the first SMLO peak [MeV]',
+        'Wr1': 'Width of the first SMLO peak [MeV]',
+        'S1': 'Strength of the first SMLO peak [TRK units]',
+        'Er2': 'Energy of the second SMLO peak, null for a one-peak nucleus [MeV]',
+        'Wr2': 'Width of the second SMLO peak, null for a one-peak nucleus [MeV]',
+        'S2': 'Strength of the second SMLO peak, null for a one-peak nucleus [TRK units]',
         'beta': 'Quadrupole deformation parameter',
     }
 
@@ -199,12 +202,14 @@ class Database(_db.NuclideDatabase):
             _logger.warning(f"SMLO E1 data directory not found: {db_loc}")
             return
         for fn in sorted(_os.listdir(db_loc)):
+            if fn.startswith('.') or fn.endswith('.tmp') or _is_checksum_file(fn):
+                continue
             fpath = _os.path.join(db_loc, fn)
             if _os.path.isfile(fpath):
                 try:
                     self.load(fpath)
                 except Exception as exc:  # noqa: BLE001
-                    _logger.debug(f"Failed to parse SMLO E1 file {fpath}: {exc}")
+                    _db.warn_unreadable_file(fpath, exc)
 
 
 def load(directory: str = None, file_path: str = None) -> Database:
@@ -229,6 +234,6 @@ def load_nucleus(n: _c.Nuclide, directory: str = None) -> Database:
     fpath = _os.path.join(db_loc, fname) if db_loc else None
     if fpath and _os.path.exists(fpath):
         db.load(fpath)
-    else:
+    elif not fpath or not _db.warn_if_published_missing(fpath):
         _logger.warning(f"SMLO E1 file not found: {fpath}")
     return db

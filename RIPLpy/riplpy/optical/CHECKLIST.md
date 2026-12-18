@@ -11,13 +11,13 @@ optical/
 ├── atomki/                          # 4359 TALYS alpha-OMP gnu output files
 │   └── z{Z:03d}a{A:03d}a_talys_alphaomp9real.gnu
 ├── code/                            # Fortran retrieval source + utilities
-├── om-data/                         # Primary OMP data directory (loaded)
+├── om-data/                         # Deformations, ROP2013 and the older OMP library
 │   ├── mod-potentials/              # Updated/corrected OMPs (omp-XXXXXX.dat)
 │   ├── om-deformations.dat          # Excited-level deformations
 │   ├── om-deformations.readme
 │   ├── om-index-by-Z.txt
-│   ├── om-index.txt                 # 581 index entries
-│   ├── om-parameter-u.dat           # Canonical 584-potential library
+│   ├── om-index.txt                 # 581 entries; fallback only, see below
+│   ├── om-parameter-u.dat           # 584 potentials; fallback only
 │   ├── om-parameter-u-032013.dat    # Dated snapshot (not loaded)
 │   ├── om-parameter-u-062012.dat    # Dated snapshot (not loaded)
 │   ├── om-parameter-u-062014.dat    # Dated snapshot (not loaded)
@@ -25,9 +25,12 @@ optical/
 │   ├── om-parameter-u-112015.dat    # Dated snapshot (not loaded)
 │   ├── om-parameter-u-May2014.dat   # Dated snapshot (not loaded)
 │   ├── om-parameter-u.readme
-│   ├── om-references.txt            # 143 bibliographic references
+│   ├── om-references.txt            # 143 references; fallback only
 │   └── ROP2013za.dat                # Avrigeanu revised alpha ROP table
 ├── om-summary-2026/                 # Summaries, tooling, source code
+│   ├── om-parameter-u.dat           # 587 potentials (loaded)
+│   ├── omp-index.txt                # 587 index entries (loaded)
+│   └── references                   # 147 bibliographic references (loaded)
 ├── EPJ239...pdf, JPG48...pdf, ...   # Reference PDFs (documentation)
 ```
 
@@ -35,11 +38,14 @@ optical/
 
 | File / directory                                | Reader                                | Status     |
 | ----------------------------------------------- | ------------------------------------- | ---------- |
-| `om-data/om-parameter-u.dat`                    | `optical.omp.load()`                  | ✅ 584/584 |
-| `om-data/om-index.txt`                          | `optical.index.load()`                | ✅ 581/581 |
+| `om-summary-2026/om-parameter-u.dat`            | `optical.omp.load()`                  | ✅ 587/587 |
+| `om-data/om-parameter-u.dat`                    | (read when the 2026 file is absent)   | ➖ fallback |
+| `om-summary-2026/omp-index.txt`                 | `optical.index.load()`                | ✅ 587/587 |
+| `om-data/om-index.txt`                          | (read when the 2026 index is absent)  | ➖ fallback |
 | `om-data/om-index-by-Z.txt`                     | (same content as index, not parsed)   | ➖ alias   |
-| `om-data/om-references.txt`                     | `optical.references.load()`           | ✅ 143/143 |
-| `om-data/om-deformations.dat`                   | `optical.deformations.load()`         | ✅ 1423/1423 |
+| `om-summary-2026/references`                    | `optical.references.load()`           | ✅ 147/147 |
+| `om-data/om-references.txt`                     | (read when the 2026 list is absent)   | ➖ fallback |
+| `om-data/om-deformations.dat`                   | `optical.deformations.load()`         | ✅ 1643/1643 rows, 1423 levels |
 | `om-data/mod-potentials/`                       | `optical.load_modified_potentials()`  | ✅ 7/7     |
 | `om-data/ROP2013za.dat`                         | `optical.rop2013.load()` (NEW)        | ✅ 79/79   |
 | `atomki/*.gnu` (4359 files)                     | `optical.atomki.load_nucleus(Z, A)`   | ✅ lazy    |
@@ -48,11 +54,11 @@ optical/
 
 | Item                                            | Reason                                            |
 | ----------------------------------------------- | ------------------------------------------------- |
-| `om-parameter-u-{date}.dat` snapshots (6 files) | Dated snapshots of the canonical file; the loader exposes the canonical `om-parameter-u.dat` only |
+| `om-parameter-u-{date}.dat` snapshots (6 files) | Dated snapshots; pass one to `optical.omp.load(file_path=...)` |
 | `om-data/om-parameter-u.readme`                 | Documentation only; not parsed                    |
 | `om-data/om-deformations.readme`                | Documentation only; not parsed                    |
 | `code/` (Fortran sources, msg files, original WLH_original.py, ext_functions.f) | Original retrieval / utility source; not a Python concern |
-| `om-summary-2026/` (compiled artefacts, source, `lst/`, `ncb/`, `references/`, `summary/`) | Tooling and pre-computed summaries; not parsed by riplpy |
+| `om-summary-2026/` (compiled artifacts, source, `lst/`, `ncb/`, `references/`, `summary/`) | Tooling and pre-computed summaries; not parsed by riplpy |
 | `EPJ239…pdf`, `JPG48…pdf`, `NDS173…pdf`, `PRC107…pdf` | Reference papers (documentation only)         |
 
 ## API surface
@@ -60,10 +66,10 @@ optical/
 After `riplpy.optical.load(directory=...)` the following attributes are
 populated on `optical.db`:
 
-* `optical.db.index` — `OMPIndex` (581 entries)
-* `optical.db.potentials` — `OMPDatabase` (584 potentials, spherical + CC)
-* `optical.db.deformations` — `DeformationDatabase` (1423 entries)
-* `optical.db.references` — `ReferenceDatabase` (143 references)
+* `optical.db.index` — `OMPIndex` (587 entries)
+* `optical.db.potentials` — `OMPDatabase` (587 potentials, spherical + CC)
+* `optical.db.deformations` — `DeformationDatabase` (1643 rows, 1423 levels)
+* `optical.db.references` — `ReferenceDatabase` (147 references)
 * `optical.db.rop2013` — `ROP2013Database` (79 nuclei, iref 9999)
 
 Each of these loaders is wrapped in a `try/except FileNotFoundError` so

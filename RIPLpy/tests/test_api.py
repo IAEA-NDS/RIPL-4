@@ -20,7 +20,25 @@ import riplpy.densities as densities
 import riplpy.gamma as gamma
 import riplpy.fission as fission
 import riplpy.resonances as resonances
-from riplpy.collections import Nuclide, Nucleus
+from riplpy.collections import Nuclide, Nucleus, Element, ZNTuple
+
+
+@pytest.mark.parametrize('selector', [Nuclide(Z=26, A=56), 'Fe56', (26, 56)])
+def test_complete_nuclide_does_not_swallow_positional_model_or_wave(selector):
+    with pytest.raises(ValueError, match='model or wave by keyword'):
+        riplpy.get_mass(selector, 'frdm12')
+    with pytest.raises(ValueError, match='model or wave by keyword'):
+        riplpy.get_resonance(selector, 'p')
+
+
+@pytest.mark.parametrize(('z', 'a', 'quantity'), [
+    (0.29 * 100, 62, 'Proton number Z'),
+    (28, 62.75, 'Mass number A'),
+    ('Ni', 62.75, 'Mass number A'),
+])
+def test_mass_lookup_rejects_fractional_nuclear_counts(z, a, quantity):
+    with pytest.raises(ValueError, match=quantity):
+        riplpy.get_mass(z, a)
 
 
 # =============================================================================
@@ -29,6 +47,140 @@ from riplpy.collections import Nuclide, Nucleus
 
 class TestConvenienceFunctionsDirectLoad:
     """Tests for convenience functions using direct database loading."""
+
+    def test_get_mass_before_load_has_actionable_error(self, monkeypatch):
+        from riplpy.db import _DbAccessor
+        from riplpy.exceptions import NucleusNotFoundError
+
+        monkeypatch.setattr(masses, 'db', _DbAccessor())
+        with pytest.raises(NucleusNotFoundError, match=r'Call riplpy\.masses\.load'):
+            riplpy.get_mass('68Ge')
+        with pytest.raises(NucleusNotFoundError, match=r'Call riplpy\.masses\.load'):
+            riplpy.get_mass_entry('68Ge')
+        assert riplpy.get_masses(['68Ge'], skip_missing=True) == {}
+        assert riplpy.get_mass_entries(['68Ge'], skip_missing=True) == {}
+
+    def test_optional_database_getters_handle_missing_data(self, monkeypatch):
+        """Scalar getters raise domain errors; batch getters honor skip_missing."""
+        from riplpy.exceptions import NucleusNotFoundError, RiplFileNotFoundError
+
+        n = Nuclide(Z=82, A=208)
+        monkeypatch.setattr(masses.db, 'frdm1995', None, raising=False)
+        with pytest.raises(NucleusNotFoundError, match="Mass model 'frdm95'"):
+            riplpy.get_mass(n, model='frdm95')
+        with pytest.raises(NucleusNotFoundError, match="Mass model 'frdm95'"):
+            riplpy.get_mass_entry(n, model='frdm95')
+        assert riplpy.get_masses([n], model='frdm95', skip_missing=True) == {}
+        assert riplpy.get_mass_entries([n], model='frdm95', skip_missing=True) == {}
+
+        monkeypatch.setattr(densities.db, 'bsfg', None, raising=False)
+        assert riplpy.get_level_densities([n], model='bsfg', skip_missing=True) == {}
+
+        monkeypatch.setattr(fission.db, 'empire_barriers', None, raising=False)
+        assert riplpy.get_fission_barriers(
+            [n], model='empire', skip_missing=True) == {}
+
+        monkeypatch.setattr(resonances.db, 'swave', None, raising=False)
+        assert riplpy.get_resonances([n], wave='s', skip_missing=True) == {}
+        with pytest.raises(RiplFileNotFoundError, match='s-wave resonance database'):
+            riplpy.get_resonances([n], wave='s')
+
+    def test_element_membership_matches_nuclide_database_keys(self, monkeypatch):
+        from riplpy.db import Database, _DbAccessor
+        db = Database({Nuclide(Z=82, A=208): object()})
+        assert riplpy._database_contains_nucleus(db, Element(Z=82))
+        assert not riplpy._database_contains_nucleus(db, Element(Z=81))
+
+        accessor = _DbAccessor()
+        accessor.nuclide_keys = db
+        monkeypatch.setattr(masses, 'db', accessor)
+        monkeypatch.setattr(riplpy, 'sections', ('masses',))
+        assert riplpy.in_ripl(Element(Z=82))
+        assert riplpy.in_sections(Element(Z=82)) == ['masses']
+        assert riplpy.in_dbs(Element(Z=82)) == [('masses', 'nuclide_keys')]
+
+    def test_db_accessor_forgets_deleted_temporary_attributes(self):
+        from riplpy.db import _DbAccessor
+        accessor = _DbAccessor()
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(accessor, 'temporary_database', None, raising=False)
+            assert list(accessor()) == ['temporary_database']
+        assert list(accessor()) == []
+        assert not accessor.has('temporary_database')
+
+    def test_database_info_reports_loaded_and_deferred(self, monkeypatch):
+        from riplpy.db import _DbAccessor, PacketEntry
+        accessor = _DbAccessor()
+        n = Nuclide(Z=82, A=208)
+        loaded = gamma.d1m.Database()
+        loaded.data[n] = PacketEntry({'U': [1.0], 'fE1': [0.1]})
+        accessor.sample = loaded
+        accessor.deferred = None
+        monkeypatch.setattr(gamma, 'db', accessor)
+        monkeypatch.setattr(gamma, '_deferred', ('deferred',))
+
+        info = riplpy.database_info('gamma.sample')
+        assert info['status'] == 'loaded'
+        assert info['entries'] == 1
+        assert info['schema']['fields']['U']['sample_type'] == 'list'
+        assert info['readable'] is True
+        assert info['writable'] is False
+
+        deferred = riplpy.database_info('deferred', section='gamma')
+        assert deferred['status'] == 'deferred'
+        assert deferred['loaders'] == [
+            'riplpy.gamma.load(directory=..., include_heavy=True)']
+
+        monkeypatch.setattr(gamma, '_deferred', ())
+        missing = riplpy.database_info('deferred', section='gamma')
+        assert missing['status'] == 'missing'
+        assert missing['loaded'] is False
+
+    def test_top_level_iter_records_dispatch(self, monkeypatch):
+        from riplpy.db import _DbAccessor, Database
+        accessor = _DbAccessor()
+        n = Nuclide(Z=82, A=208)
+        db = Database({n: {'value': 3}})
+        accessor.sample_records = db
+        monkeypatch.setattr(gamma, 'db', accessor)
+        assert list(riplpy.iter_records('gamma.sample_records')) == [
+            {'n': {'Z': 82, 'A': 208, 'symbol': 'Pb'}, 'value': 3}]
+
+    def test_top_level_export_fit_selection(self, monkeypatch):
+        from riplpy.db import _DbAccessor, Database
+
+        accessor = _DbAccessor()
+        n = Nuclide(Z=82, A=208)
+        accessor.sample_fits = Database({n: [{'value': 3}, {'value': 4}]})
+        monkeypatch.setattr(gamma, 'db', accessor)
+        name = 'gamma.sample_fits'
+        assert [row['value'] for row in riplpy.to_records(name)] == [3, 4]
+        assert [row['value'] for row in riplpy.iter_records(name, all_fits=False)] == [3]
+        pytest.importorskip('pandas')
+        assert list(riplpy.to_dataframe(name, all_fits=False)['value']) == [3]
+        assert list(riplpy.to_numpy(name, all_fits=False)['value']) == [3]
+
+    def test_database_info_infers_nonstandard_database_schema(self, monkeypatch):
+        from types import SimpleNamespace
+        from riplpy.db import _DbAccessor
+        accessor = _DbAccessor()
+        key = Nuclide(Z=82, A=208)
+        accessor.custom = SimpleNamespace(data={key: {'barrier': 5.4}})
+        monkeypatch.setattr(gamma, 'db', accessor)
+
+        info = riplpy.database_info('gamma.custom')
+        assert info['schema']['entry_type'] == 'dict'
+        assert info['schema']['key_fields'] == ['Z', 'N']
+        assert info['schema']['fields']['barrier']['sample_type'] == 'float'
+        assert info['readable'] is True  # section loader is discoverable
+        assert info['writable'] is False
+
+    def test_list_nuclei_reports_unavailable_database(self, monkeypatch):
+        monkeypatch.setattr(masses.db, 'frdm1995', None, raising=False)
+        with pytest.raises(ValueError, match='unavailable'):
+            riplpy.list_nuclei('masses.frdm1995')
+        with pytest.raises(ValueError, match='unavailable'):
+            riplpy.list_nuclei('frdm1995', section='masses')
 
     def test_get_mass_direct_load(self, ripl_path):
         """Test getting mass by loading database directly."""
@@ -109,6 +261,18 @@ class TestConvenienceFunctionsDirectLoad:
             n = list(db.data.keys())[0]
             entry = db.get(n)
             assert entry is not None
+
+    def test_keywords_select_frdm_and_resonance_wave(self, ripl_path, monkeypatch):
+        iron = Nuclide(Z=26, A=56)
+        monkeypatch.setattr(masses.db, 'ame20', masses.ame20.load(directory=ripl_path), raising=False)
+        monkeypatch.setattr(masses.db, 'frdm2012', masses.frdm12.load(directory=ripl_path), raising=False)
+        monkeypatch.setattr(resonances.db, 'swave', resonances.swave.load(directory=ripl_path), raising=False)
+        monkeypatch.setattr(resonances.db, 'pwave', resonances.pwave.load(directory=ripl_path), raising=False)
+        assert riplpy.get_mass(iron) == -60.607
+        assert riplpy.get_mass(iron, model='frdm12') == -60.530
+        assert riplpy.get_mass(26.0, 56.0, 'frdm12') == -60.530
+        assert riplpy.get_resonance(iron, wave='s').D == 25400.0
+        assert riplpy.get_resonance(iron, wave='p').D == 7700.0
 
 
 # =============================================================================
@@ -244,7 +408,7 @@ class TestConfiguration:
         # Set to the same valid path (we know it exists)
         riplpy.set_path(ripl_path)
 
-        assert riplpy.get_path() == ripl_path
+        assert riplpy.get_path() == os.path.abspath(ripl_path)
 
         # Restore original
         if original:
@@ -285,12 +449,12 @@ class TestQuickThreadedLoad:
         assert resonances.db.swave is not None
         assert len(resonances.db.swave.data) > 0
 
-    def test_parallel_load_honours_directory(self, ripl_path):
+    def test_parallel_load_honors_directory(self, ripl_path):
         """The directory argument is forwarded to the section loader."""
         # A bogus directory must not silently populate from a stale config.
         masses.db.ame20 = None
         riplpy._parallel_load('masses', '/nonexistent/ripl/path')
-        # Loader error is swallowed with a warning; db stays unpopulated.
+        # The loader's error is logged and the section stays unpopulated.
         assert masses.db.ame20 is None
         # The real path repopulates it.
         riplpy._parallel_load('masses', ripl_path)
@@ -699,6 +863,27 @@ class TestDatabaseNucleiProperty:
 # Batch Operations Tests
 # =============================================================================
 
+@pytest.mark.parametrize('getter', [
+    riplpy.get_masses, riplpy.get_mass_entries, riplpy.get_level_densities,
+    riplpy.get_gdrs, riplpy.get_resonances, riplpy.get_fission_barriers])
+@pytest.mark.parametrize('single', [
+    (82, 208), [82, 208], ('Pb', 208), 'Pb-208', 82208, {'Z': 82, 'A': 208},
+    Nuclide(Z=82, A=208)], ids=str)
+def test_batch_functions_refuse_a_single_nuclide(getter, single):
+    """(82, 208) was read as the codes 82 and 208, so skip_missing gave {}."""
+    with pytest.raises(ValueError, match=r'list of nuclides'):
+        getter(single, skip_missing=True)
+
+
+def test_batch_functions_accept_two_za_codes(ripl_path):
+    masses.load(directory=ripl_path)
+    assert list(riplpy.get_masses([82208, 82206])) == [Nuclide(Z=82, A=208), Nuclide(Z=82, A=206)]
+    assert list(riplpy.get_masses(('Pb-208', 82206))) == [Nuclide(Z=82, A=208), Nuclide(Z=82, A=206)]
+    assert list(riplpy.get_masses([1, 1001])) == [Nuclide(Z=0, A=1), Nuclide(Z=1, A=1)]
+    assert riplpy.get_masses([]) == {}
+    assert list(riplpy.get_masses({Nuclide(Z=82, A=208): 'doubly magic'})) == [Nuclide(Z=82, A=208)]
+
+
 class TestBatchOperations:
     """Tests for batch operation functions."""
 
@@ -737,10 +922,12 @@ class TestBatchOperations:
         """Test get_masses with mixed input types."""
         masses.load(directory=ripl_path)
 
-        nuclei = [Nuclide(Z=82, A=208), (82, 206), [82, 204]]
+        nuclei = [Nuclide(Z=82, A=208), (82, 206), [82, 204], '208-Pb',
+                  82206, ('Pb', 204), ZNTuple(82, 126), {'sym': 'Pb', 'N': 124}]
         result = riplpy.get_masses(nuclei, model='ame20')
 
         assert len(result) == 3
+        assert result[Nuclide(Z=82, A=208)] == riplpy.get_mass('208-Pb')
 
     def test_get_masses_skip_missing(self, ripl_path):
         """Test get_masses with skip_missing=True."""
@@ -885,7 +1072,7 @@ class TestOpticalConvenienceFunctions:
         irefs = riplpy.list_omps()
 
         assert isinstance(irefs, list)
-        assert len(irefs) == 584  # Total potentials in database
+        assert len(irefs) == 587  # Total potentials in database
         assert all(isinstance(i, int) for i in irefs)
 
     def test_list_omps_by_projectile(self, ripl_path):
@@ -1032,3 +1219,116 @@ class TestGdrModels:
         """Models.Gdr values are accepted as model names."""
         from riplpy import Models
         assert riplpy.get_gdr(82, 208, model=Models.Gdr.SMLO).E1 == pytest.approx(13.34)
+
+
+@pytest.mark.parametrize('section', riplpy.sections)
+def test_loading_a_mistyped_directory_fails(section):
+    """An absent table is tolerated; an absent directory is a typing error."""
+    with pytest.raises(FileNotFoundError, match='/nonexistent/ripl'):
+        getattr(riplpy, section).load('/nonexistent/ripl')
+
+
+def test_top_level_load_of_a_mistyped_directory_fails():
+    with pytest.raises(FileNotFoundError, match='/nonexistent/ripl'):
+        riplpy.load('/nonexistent/ripl')
+
+
+def test_discrete_level_functions_refuse_a_mistyped_directory():
+    with pytest.raises(FileNotFoundError, match='/nonexistent/ripl'):
+        riplpy.levels.discrete.load_all('/nonexistent/ripl')
+
+
+def test_normalization_factor_is_found_by_nuclide(ripl_path, monkeypatch):
+    """The EGSM normalization table has one factor per element."""
+    from riplpy.exceptions import NucleusNotFoundError
+
+    db = riplpy.densities.egsm_norm.load(directory=ripl_path)
+    monkeypatch.setattr(riplpy.densities.db, 'egsm_norm', db, raising=False)
+    iron = riplpy.get_level_density('Fe-57', model='egsm_norm')
+    assert (iron.Z, iron.factor) == (26, db.get(riplpy.Element(Z=26)).factor)
+    found = riplpy.get_level_densities(['Fe-57', 'Fe-58'], model='egsm_norm')
+    assert [entry is iron for entry in found.values()] == [True, True]
+    with pytest.raises(NucleusNotFoundError):
+        riplpy.get_level_density(2, 4, model='egsm_norm')
+    assert riplpy.get_level_densities([(2, 4)], model='egsm_norm', skip_missing=True) == {}
+
+
+def test_batch_gdr_options_are_keywords():
+    """The other batch functions take (nuclei, model, skip_missing). A
+    positional second argument here would be read as skip_missing."""
+    with pytest.raises(TypeError):
+        riplpy.get_gdrs([(82, 208)], 'exp_smlo')
+
+
+class TestSuperheavyNuclides:
+    """RIPL-4 tabulates model masses and GDR systematics beyond oganesson (Z = 118)."""
+
+    @staticmethod
+    def _rows(*parts):
+        """Read Z and A of the superheavy rows directly from a source file."""
+        with open(os.path.join(*parts), encoding='utf-8', errors='replace') as fp:
+            keys = [(int(line[:4]), int(line[4:8])) for line in fp if line[:8].replace(' ', '').isdigit()]
+        return [key for key in keys if key[0] > 118]
+
+    @pytest.mark.parametrize('model, dataset, filename, rows', [
+        ('frdm12', 'masses.frdm2012', 'mass-frdm12.dat', 516),
+        ('hfb27', 'masses.hfb27', 'mass-hfb27.dat', 751),
+        ('ws4', 'masses.ws4', 'mass-ws4.dat', 708),
+    ])
+    def test_every_superheavy_mass_is_available(self, ripl_path, model, dataset, filename, rows):
+        keys = self._rows(ripl_path, 'masses', filename)
+        assert len(keys) == rows
+        riplpy.masses.load(ripl_path)
+        table = riplpy.get_database(dataset.split('.')[1], section='masses')
+        expected = {Nuclide(Z=Z, A=A): table.get(Nuclide(Z=Z, A=A)).Mth for Z, A in keys}
+        assert all(value is not None for value in expected.values())
+        assert {n: riplpy.get_mass(n, model=model) for n in expected} == expected
+        assert riplpy.get_masses(keys, model=model) == expected
+
+        library = riplpy.RiplLibrary.open(ripl_path)
+        Z, A = keys[0]
+        page = library.query(dataset, Z=Z, A=A)
+        assert page['records'][0]['Mth'] == expected[Nuclide(Z=Z, A=A)]
+        assert library.query(dataset, nuclide=f'{Nuclide(Z=Z, A=A).element_symbol}-{A}') == page
+
+    def test_superheavy_gdr_parameters_are_available(self, ripl_path):
+        riplpy.gamma.load(ripl_path)
+        entry = riplpy.get_gdr('Ubn-300')
+        assert (entry.n.Z, entry.n.A) == (120, 300)
+
+    def test_superheavy_chain_can_be_compared(self, ripl_path):
+        from riplpy.analysis import compare_chain
+        library = riplpy.RiplLibrary.open(ripl_path)
+        result = compare_chain(library, 'masses.frdm2012', 'masses.frdm2012', element='Ubn')
+        assert result.recipe['Z'] == 120 and len(result.rows) == 53
+
+
+class TestOpticalLookups:
+    """Optical functions take the same nuclides and give the same errors as the others."""
+
+    @pytest.mark.parametrize('call', [
+        lambda: riplpy.get_omp(2405), lambda: riplpy.list_omps(), lambda: riplpy.find_omp('n', 82, 208),
+        lambda: riplpy.get_deformation(6, 12), lambda: riplpy.get_deformations(6, 12),
+        lambda: riplpy.get_omp_reference(99)])
+    def test_lookup_before_loading(self, monkeypatch, call):
+        from riplpy.db import _DbAccessor
+        from riplpy.exceptions import RiplFileNotFoundError
+        monkeypatch.setattr(riplpy.optical, 'db', _DbAccessor())
+        with pytest.raises(RiplFileNotFoundError, match=r'riplpy\.optical\.load'):
+            call()
+
+    def test_element_symbols(self, ripl_path):
+        riplpy.optical.load(directory=ripl_path)
+        assert len(riplpy.find_omp('n', 'Pb', 208)) == len(riplpy.find_omp('n', 82, 208)) == 18
+        assert riplpy.get_deformations('C', 12) == riplpy.get_deformations(6, 12) != []
+        assert riplpy.get_deformation('Pu', 239).beta == 0.369903
+
+    def test_missing_level_lists_the_levels_of_the_nuclide(self, ripl_path):
+        riplpy.optical.load(directory=ripl_path)
+        with pytest.raises(KeyError, match=r'C-12.*4\.4\d* MeV \(L=2\)'):
+            riplpy.get_deformation(6, 12)
+
+    def test_records_of_the_revised_alpha_table(self, ripl_path):
+        riplpy.optical.load(directory=ripl_path)
+        records = riplpy.to_records('optical.rop2013')
+        assert len(records) == 79 and {'Z', 'A', 'E'} <= set(records[0])

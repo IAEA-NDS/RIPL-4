@@ -97,3 +97,19 @@ class TestResonanceComparison:
         common = set(swave.data.keys()) & set(pwave.data.keys())
         # Should have some overlap
         assert len(common) > 0
+
+
+def test_ripl3_strength_function_that_is_not_given_is_none(tmp_path):
+    """resonances0.dat prints 0.00 where the RIPL-4 table leaves the column blank."""
+    from riplpy.resonances import swave
+    rows = (' 12 Mg  24  0.    7.331  4.80E+02  7.00E+01   0.00  0.00    -     -  *07I\n'
+            ' 13 Al  27  2.5   7.725  5.50E+01  6.00E+00   2.30  0.50  1600  400  07I \n')
+    source, saved = tmp_path / 'resonances0.dat', tmp_path / 'saved.dat'
+    source.write_text(rows)
+    db = swave.load(file_path=str(source))
+    magnesium, aluminum = db.data.values()
+    assert (magnesium.Str, magnesium.Serr) == (None, None)
+    assert (aluminum.Str, aluminum.Serr) == (2.3, 0.5)
+    db.save(str(saved), format='ripl3')
+    written = [line for line in saved.read_text().splitlines() if not line.startswith('#')]
+    assert [line[43:56] for line in written] == ['   0.00  0.00', '   2.30  0.50']

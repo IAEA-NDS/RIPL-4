@@ -6,13 +6,12 @@ Python 3.10+ is expected to run this code properly.
 Examples:
     (1) Load and print the D1M database::
        $ import riplpy.masses as masses
-       $ d1m = masses.frdm.load() # The D1M database
+       $ d1m = masses.d1m.load() # The D1M database
        $ print(d1m.data)
     (2) Access a particular entry of the mass database using the get method::
        $ from riplpy.collections import Nuclide
        $ n = Nuclide(z=82, a=208)
        $ print(d1m.get(n))
-    (3) 
 """
 
 # ========================
@@ -26,9 +25,6 @@ from typing import ClassVar as _ClassVar
 # Functools
 from functools import partial as _partial
 
-# Logging
-import logging as _logging
-
 # Fortran format
 import fortranformat as _ff
 
@@ -37,9 +33,6 @@ import riplpy.config as _config
 import riplpy.collections as _c
 import riplpy.db as _db
 from . import core as _core
-
-# Module logger
-_logger = _logging.getLogger(__name__)
 
 # ========================
 
@@ -58,19 +51,25 @@ FORTRAN_FORMAT = '(2i4,1x,a2,1x,i1,3f10.3,f8.3,f8.3)'
 reader = _ff.FortranRecordReader(FORTRAN_FORMAT)
 writer = _ff.FortranRecordWriter(FORTRAN_FORMAT)
 
+# The RIPL-4 file prints this radius for 2217 nuclei from Z=5 to Z=110, 208Pb
+# included; the largest other value is 6.584 fm. Its readme does not explain it.
+# It is read as "not reported" and written back unchanged.
+UNREPORTED_RADIUS = 9.999
+
 # ========================
 
 def read_ascii_file(fpath: str) -> dict:
     """Read data from an ASCII file and return a dictionary."""
     data_dict = {}
+    unreadable = 0
 
-    with open(fpath, 'r', encoding='utf-8', errors='replace') as fp:
-        for line in fp.readlines():
+    with _db.open_input(fpath) as fp:
+        for line in _db.table_lines(fp):
             # Skip header or empty lines
             if line.startswith("#") or not line.strip():
                 continue
             try:
-                data = reader.read(line)
+                data = _db.read_fortran_record(reader, line)
                 Z, A = data[0], data[1]
                 n = _c.Nuclide(Z=Z, A=A)
                 package = {
@@ -80,35 +79,34 @@ def read_ascii_file(fpath: str) -> dict:
                     'Err': data[5],
                     'Mth': data[6],
                     'beta20': data[7],
-                    'Rch': data[8],
+                    'Rch': None if data[8] == UNREPORTED_RADIUS else data[8],
                 }
                 data_dict[n] = package
-            except Exception as e:
-                _logger.warning("Failed to parse line: %s. Error: %s", line.strip(), e)
+            except (ValueError, TypeError):
+                unreadable += 1
+    _db.warn_unreadable_rows(fpath, unreadable)
     return data_dict
 
 
 def write_ascii_file(fpath: str, data: dict) -> None:
     """Write ASCII file given a filename and a data dictionary."""
-    with open(fpath, 'w', encoding='utf-8') as fp:
+    with _db.open_output(fpath) as fp:
         # Write the header line
         fp.write(FILE_HEADER)
         for n, entry in data.items():
-            try:
-                line = (
-                    n.Z,
-                    n.A,
-                    n.symbol,
-                    entry.flag,
-                    entry.Mexp,
-                    entry.Err,
-                    entry.Mth,
-                    entry.beta20,
-                    entry.Rch,
-                )
-                fp.write(writer.write(line) + "\n")
-            except Exception as e:
-                _logger.warning("Failed to write entry: %s. Error: %s", entry, e)
+            line = (
+                n.Z,
+                n.A,
+                _db.table_symbol(n),
+                entry.flag,
+                entry.Mexp,
+                entry.Err,
+                entry.Mth,
+                entry.beta20,
+                # Rows without a calculation leave the radius blank.
+                UNREPORTED_RADIUS if entry.Rch is None and entry.Mth is not None else entry.Rch,
+            )
+            fp.write(_db.write_fortran_record(writer, line) + "\n")
 
 
 @_dataclass
@@ -125,7 +123,7 @@ class Entry(_db.NuclideDatabaseEntry):
         Err: Uncertainty on mass excess [MeV]
         Mth: Calculated D1M mass excess [MeV]
         beta20: Quadrupole deformation
-        Rch: Charge radius [fm]
+        Rch: Charge radius [fm], None where the source prints 9.999
     """
     n      : _c.Nuclide = None
     flag   : int = None

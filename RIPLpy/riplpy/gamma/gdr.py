@@ -9,7 +9,7 @@ which replaces it with the per-nucleus D1M+QRPA predictions under
 empty database with a warning when this legacy file is absent.
 
 Predictions of the Giant Dipole Resonance (GDR) energies and widths for about 6000 nuclei with 14<=Z<=110 lying between the proton and the neutron driplines.
-The GDR is represented in the Goldhaber-Teller model [1] where the neutron and proton densities perform an out-of-phase vibration around their centre of mass. 
+The GDR is represented in the Goldhaber-Teller model [1] where the neutron and proton densities perform an out-of-phase vibration around their center of mass. 
 The dynamics of the oscillation is assumed to be dominated by the np-interaction [2]. 
 The present table gives the GDR energies predicted by [2] with a renormalized np-interaction of strength derived from a least-square fit to the experimental GDR energies [3]. 
 The nucleon density distribution and ground-state deformation are taken from the Extended Thomas-Fermi plus Strutinsky Integral (ETFSI) compilation [4,5]. 
@@ -79,22 +79,26 @@ def read_ascii_file(fpath: str) -> dict:
     """Read data from an ASCII file and return a dictionary. """
     # Placeholder dictionary
     d = {}
+    unreadable = 0
 
     # Read data from file
-    with open(fpath, 'r', encoding='utf-8', errors='replace') as fp:
-        for i, line in enumerate(fp.readlines()):
+    with _db.open_input(fpath) as fp:
+        for i, line in enumerate(_db.table_lines(fp)):
             # Skip the header line(s)
             if "#" in line[0]:
                 continue
-            data  = reader.read(line)
-            Z     = data[0]
-            A     = data[1]
-            n       = _c.Nuclide(Z=Z, A=A)
+            try:
+                data = _db.read_fortran_record(reader, line)
+                n = _c.Nuclide(Z=data[0], A=data[1])
+            except (ValueError, TypeError):
+                unreadable += 1
+                continue
             package = {'n': n, 'eta': data[3], 
                        'E1': data[4], 'W1': data[5], 
                        'E2': data[6], 'W2': data[7],
                       }
             d[n] = package
+    _db.warn_unreadable_rows(fpath, unreadable)
     return d
 
 
@@ -102,13 +106,13 @@ def write_ascii_file(fpath: str, data: dict) -> None:
     """Write ASCII file given a filename and a data dictionary. """
 
     # Write data to file
-    with open(fpath, 'w', encoding='utf-8') as fp:
+    with _db.open_output(fpath) as fp:
         # Write header line
         fp.write(FILE_HEADER)
         # Loop over data
         for n in data.keys():
             line = data[n].as_tuple
-            fp.write(writer.write(line)+"\n")
+            fp.write(_db.write_fortran_record(writer, line)+"\n")
 
 
 class Entry(_core.Theory_GDR_Parameter, _db.NuclideDatabaseEntry):
@@ -117,7 +121,7 @@ class Entry(_core.Theory_GDR_Parameter, _db.NuclideDatabaseEntry):
     @property
     def as_tuple(self) -> tuple:
         """Return a tuple representation matching the ASCII file format: Z, A, El, eta, E1, W1, E2, W2"""
-        return (self.n.Z, self.n.A, self.n.element_symbol, self.eta, self.E1, self.W1, self.E2, self.W2)
+        return (self.n.Z, self.n.A, _db.table_symbol(self.n), self.eta, self.E1, self.W1, self.E2, self.W2)
 
 
 class Database(_db.NuclideDatabase):
@@ -143,8 +147,9 @@ def load(directory: str = None, file_path: str = None) -> Database:
         # a configured-but-missing legacy file still yields an empty database
         # with a warning (handled below).
         directory = _resolve_directory(directory)
-        rel = _config.DATA_FILES.get(FILE_PATH_KEY)
-        db_path = _os.path.join(directory, rel) if rel else None
+        db_path = _config.resolve_data_file_path(
+            FILE_PATH_KEY, directory=directory
+        )
 
     if db_path is None or not _os.path.exists(db_path):
         _logger.warning(

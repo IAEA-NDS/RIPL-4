@@ -72,25 +72,29 @@ def read_ascii_file(fpath: str) -> dict:
 
     # Placeholder dictionary
     d = {}
+    unreadable = 0
 
     # Skip this many header lines
     skiprows = 1
 
     # Read data from file
-    with open(fpath, 'r', encoding='utf-8', errors='replace') as fp:
-        for i, line in enumerate(fp.readlines()):
+    with _db.open_input(fpath) as fp:
+        for i, line in enumerate(_db.table_lines(fp)):
             # Skip the header line(s)
             if i < skiprows:
                 continue
-            data  = reader.read(line)
-            Z       = data[0]
-            A       = data[1]
-            n       = _c.Nuclide(Z=Z, A=A)
+            try:
+                data = _db.read_fortran_record(reader, line)
+                n = _c.Nuclide(Z=data[0], A=data[1])
+            except (ValueError, TypeError):
+                unreadable += 1
+                continue
             package = {'n': n, 'Io': data[3], 'Bn': data[4], 'Do': data[5], 'Derr': data[6], 'Nlow': data[7], 'Ulow': data[8],
                        'Ntop': data[9], 'Utop': data[10], 'dW': data[11], 'gamma': data[12], 'ainf': data[13], 'aerr': data[14],
                        'pairing': data[15],
                       }
             d[n] = package
+    _db.warn_unreadable_rows(fpath, unreadable)
     return d
 
 
@@ -98,14 +102,14 @@ def write_ascii_file(fpath: str, data: dict) -> None:
     """Write a Back-Shifted Fermi-Gas (BSFG) ASCII file given a filename and a data dictionary. """
 
     # Write data to file
-    with open(fpath, 'w', encoding='utf-8') as fp:
+    with _db.open_output(fpath) as fp:
         # Write header line
         fp.write(FILE_HEADER)
         # Loop over data
         for n in data.keys():
             #line = (n.Z, n.A, n.sym, data[n].Io, data[n].Bn, data[n].Do, data[n].Derr, data[n].Nlow, data[n].Ulow, data[n].Ntop, data[n].Utop, data[n].dW, data[n].gamma, data[n].ainf, data[n].aerr, data[n].pairing)
             line = data[n].as_tuple
-            fp.write(writer.write(line)+"\n")
+            fp.write(_db.write_fortran_record(writer, line)+"\n")
 
 
 @_dataclass
@@ -116,7 +120,7 @@ class Entry(_db.NuclideDatabaseEntry):
     s-wave neutron resonance spacings and discrete level data.
 
     Attributes:
-        n: Target nucleus (Nuclide object with Z, A, N properties)
+        n: Nucleus whose level density is tabulated (Nuclide object with Z, A, N properties)
         Io: Ground state spin of target nucleus
         Bn: Neutron binding energy [MeV]
         Do: Average s-wave resonance spacing [eV]
@@ -149,7 +153,7 @@ class Entry(_db.NuclideDatabaseEntry):
 
     # Field descriptions for help/info display
     _field_info: _ClassVar[dict] = {
-        'n': 'Target nucleus',
+        'n': 'Nucleus whose level density is tabulated',
         'Io': 'Ground state spin of target nucleus',
         'Bn': 'Neutron binding energy [MeV]',
         'Do': 'Average s-wave resonance spacing [eV]',

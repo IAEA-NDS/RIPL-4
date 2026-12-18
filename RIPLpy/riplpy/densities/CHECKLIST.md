@@ -64,7 +64,7 @@ release at `/path/to/RIPL-4/github/`.
 - The four new combinatorial readers reuse `hfb.read_ascii_file`. This parses
   the energy, temperature, cumulative count, observed/total densities, and
   the 50-spin grid that all four formats share. The associated `.ld`
-  normalisation files (`bsk14-comb-ld.readme` format with `Z A Nlow Ntop alpha
+  normalization files (`bsk14-comb-ld.readme` format with `Z A Nlow Ntop alpha
   delta`) are **not yet parsed** — they are simple `(4i4,2f12.5)` records and
   could be added later as `<model>.load_norm()` if needed.
 - `qrpabe` files use half-integer spin labels (`J=01/2 …`); the existing

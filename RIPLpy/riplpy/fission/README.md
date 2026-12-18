@@ -6,6 +6,9 @@ Fission barrier heights and parameters for actinide and transactinide nuclei.
 
 The fission section provides fission barrier data from both experimental compilations and theoretical calculations. Barriers are crucial for calculating fission cross sections and fission probabilities.
 
+Barrier tables are keyed by the fissioning nucleus. For neutron-induced
+fission of U-235, look up U-236.
+
 **RIPL-4 Models (GitHub release + full distribution):**
 - **Empirical** - RIPL-4 empirical barrier heights (`empirical-barriers-ripl4.dat`)
 - **Empirical (New)** - Alias of the RIPL-4 empirical compilation
@@ -41,8 +44,8 @@ print(f"U-235 outer barrier: {barrier.Eb:.2f} MeV")
 
 | Model | Attribute | Type | Availability |
 |-------|-----------|------|--------------|
-| Empirical | `empirical_barriers` | Experimental | RIPL-4 |
-| Empirical (New) | `empirical_barriers_new` | Experimental | RIPL-4 (alias of Empirical) |
+| Empirical | `empirical_barriers` | Experimental | RIPL-3 and RIPL-4 |
+| Empirical (New) | `empirical_barriers_new` | Extended empirical table; includes marked 3-hump RIPL-3 records | RIPL-3; alias of Empirical in RIPL-4 |
 | EMPIRE | `empire_barriers` | Experimental | RIPL-4 |
 | BSkG3 | `bskg3_barriers` | Theoretical | RIPL-4 |
 | D1M | `d1m_barriers` | Theoretical | RIPL-4 |
@@ -237,13 +240,27 @@ for n, entry in list(low_barrier.data.items())[:10]:
 | Field | Description |
 |-------|-------------|
 | `n` | Nuclide object |
-| `Ea` | Inner barrier height [MeV] |
+| `s` | Element symbol |
+| `Va` | Inner barrier height [MeV] (also available as `Ea`) |
+| `dVa` | Inner barrier-height uncertainty [MeV] |
 | `hwa` | Inner barrier curvature [MeV] |
+| `dwa` | Inner curvature uncertainty [MeV] |
 | `syma` | Inner saddle point symmetry |
-| `Eb` | Outer barrier height [MeV] |
+| `Vb` | Outer barrier height [MeV] (also available as `Eb`) |
+| `dVb` | Outer barrier-height uncertainty [MeV] |
 | `hwb` | Outer barrier curvature [MeV] |
+| `dwb` | Outer curvature uncertainty [MeV] |
 | `symb` | Outer saddle point symmetry |
-| `deltaf` | Fission splitting parameter [MeV] |
+| `Deltaf` | RIPL-3 saddle pairing correlation [MeV] |
+| `Vc` / `dVc` | Third-hump height and uncertainty [MeV] (RIPL-3 extended table) |
+| `hwc` / `dwc` | Third-hump curvature and uncertainty [MeV] (when present) |
+| `three_humped` | True for RIPL-3 extended records marked as three-humped |
+
+In RIPL-3 trees, `db.empirical_barriers` reads `empirical-barriers.dat` and
+retains `Deltaf`; `db.empirical_barriers_new` reads
+`empirical-barriers-new.dat` and retains its uncertainty columns and marked
+third-hump values. RIPL-4 consolidated the standard empirical table and does
+not contain those legacy-only fields.
 
 ### HFB Barrier Entry (RIPL-3 legacy)
 | Field | Description |
@@ -263,6 +280,9 @@ for n, entry in list(low_barrier.data.items())[:10]:
 | `outer1` | First outer barrier `{E[MeV], B20, B22, B30}` |
 | `outer2` | Second outer barrier `{E[MeV], B20, B22, B30}` |
 | `isomer` | First shape isomer `{E[MeV], B20, B22, B30}` |
+| `isomer2` | Second shape isomer `{E[MeV], B20, B22, B30}` |
+
+The four values are `None` for a barrier or isomer that the table does not give.
 
 ### Saddle Point Symmetries
 | Code | Meaning |

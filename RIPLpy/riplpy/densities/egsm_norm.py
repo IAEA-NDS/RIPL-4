@@ -23,6 +23,7 @@ from typing import ClassVar as _ClassVar
 
 # Functools
 from functools import partial as _partial
+from numbers import Integral as _Integral
 
 # Fortran format
 import fortranformat as _ff
@@ -56,23 +57,24 @@ def read_ascii_file(fpath: str) -> dict:
 
     # Placeholder dictionary
     d = {}
+    unreadable = 0
 
     # Read data from file
-    with open(fpath, 'r', encoding='utf-8', errors='replace') as fp:
-        for line in fp:
-            # Normalise line endings (handle CRLF) and skip blanks / comments
+    with _db.open_input(fpath) as fp:
+        for line in _db.table_lines(fp):
+            # Normalize line endings (handle CRLF) and skip blanks / comments
             stripped = line.strip()
             if not stripped or stripped.startswith('#'):
                 continue
-            # Whitespace tokenisation is more robust than the historical
+            # Whitespace tokenization is more robust than the historical
             # fixed-width fortran format (the github release has CRLF endings).
-            tokens = stripped.split()
-            if len(tokens) < 2:
-                continue
-            Z = int(tokens[0])
-            factor = float(tokens[1])
-            ele = _c.Element(Z=Z)
-            d[ele] = {'element': ele, 'factor': factor}
+            try:
+                Z, factor = stripped.split()
+                ele = _c.Element(Z=int(Z))
+                d[ele] = {'element': ele, 'factor': float(factor)}
+            except ValueError:
+                unreadable += 1
+    _db.warn_unreadable_rows(fpath, unreadable)
     return d
 
 
@@ -80,13 +82,13 @@ def write_ascii_file(fpath: str, data: dict) -> None:
     """Write a Enhanced Generalized Superfluid Model (EGSM) normalization ASCII file given a filename and a data dictionary. """
 
     # Write data to file
-    with open(fpath, 'w', encoding='utf-8') as fp:
+    with _db.open_output(fpath) as fp:
         # Write header line
         fp.write(FILE_HEADER)
         # Loop over data
         for n in data.keys():
             line = data[n].as_tuple
-            fp.write(writer.write(line)+"\n")
+            fp.write(_db.write_fortran_record(writer, line)+"\n")
 
 
 @_dataclass
@@ -138,6 +140,13 @@ class Database(_db.NuclideDatabase):
     reader: object = read_ascii_file
     entry : object = Entry
     writer: object = write_ascii_file
+
+    @classmethod
+    def _key(cls, key: object) -> object:
+        """Return the element for a name, symbol or number."""
+        if isinstance(key, str):
+            return _c.Element(sym=key)
+        return _c.Element(Z=key) if isinstance(key, _Integral) else key
 
 
 # Create the local 'load' function with config, database object, and file_path_key pre-filled

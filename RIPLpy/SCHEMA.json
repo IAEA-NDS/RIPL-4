@@ -7,7 +7,7 @@
       "entry_class": "Entry",
       "fields": {
         "n": {
-          "description": "Target nucleus",
+          "description": "Nucleus whose level density is tabulated",
           "type": "Nuclide"
         },
         "negative_parity": {
@@ -26,8 +26,28 @@
     "bskg3_comb": {
       "entry_class": "Entry",
       "fields": {
+        "Icr": {
+          "description": "Cranking moment of inertia (no unit given in the RIPL-4 readme)",
+          "type": "float"
+        },
+        "beta20": {
+          "description": "Axial quadrupole deformation parameter of the ground state",
+          "type": "float"
+        },
+        "beta22": {
+          "description": "Triaxial quadrupole deformation parameter of the ground state",
+          "type": "float"
+        },
+        "beta30": {
+          "description": "Axial octupole deformation parameter of the ground state",
+          "type": "float"
+        },
+        "beta32": {
+          "description": "Triaxial octupole deformation parameter of the ground state",
+          "type": "float"
+        },
         "n": {
-          "description": "Target nucleus",
+          "description": "Nucleus whose level density is tabulated",
           "type": "Nuclide"
         },
         "negative_parity": {
@@ -98,7 +118,7 @@
           "type": "float"
         },
         "n": {
-          "description": "Target nucleus",
+          "description": "Nucleus whose level density is tabulated",
           "type": "Nuclide"
         }
       },
@@ -124,16 +144,29 @@
     },
     "hfb": {
       "entry_class": null,
-      "fields": {},
+      "fields": {
+        "n": {
+          "description": "Nucleus whose level density is tabulated",
+          "type": ""
+        },
+        "negative_parity": {
+          "description": "Level density data for negative parity states",
+          "type": ""
+        },
+        "positive_parity": {
+          "description": "Level density data for positive parity states",
+          "type": ""
+        }
+      },
       "key_type": "Nuclide",
       "n_entries": 0,
-      "status": "available"
+      "status": "no data in this release"
     },
     "qrpabe": {
       "entry_class": "Entry",
       "fields": {
         "n": {
-          "description": "Target nucleus",
+          "description": "Nucleus whose level density is tabulated",
           "type": "Nuclide"
         },
         "negative_parity": {
@@ -184,7 +217,7 @@
       "entry_class": "Entry",
       "fields": {
         "n": {
-          "description": "Target nucleus",
+          "description": "Nucleus whose level density is tabulated",
           "type": "Nuclide"
         },
         "negative_parity": {
@@ -218,7 +251,7 @@
           "type": "dict"
         },
         "n": {
-          "description": "Target nucleus",
+          "description": "Fissioning nucleus",
           "type": "Nuclide"
         },
         "outer1": {
@@ -242,7 +275,7 @@
           "type": "dict"
         },
         "n": {
-          "description": "Target nucleus",
+          "description": "Fissioning nucleus",
           "type": "Nuclide"
         },
         "outer": {
@@ -286,7 +319,7 @@
           "type": "float"
         },
         "n": {
-          "description": "Target nucleus",
+          "description": "Fissioning nucleus",
           "type": "Nuclide"
         },
         "symmetry": {
@@ -301,12 +334,20 @@
     "empirical_barriers": {
       "entry_class": "Entry",
       "fields": {
+        "Deltaf": {
+          "description": "RIPL-3 pairing correlation at the fission saddle [MeV]",
+          "type": "float"
+        },
         "Va": {
           "description": "Inner barrier height [MeV]",
           "type": "float"
         },
         "Vb": {
           "description": "Outer barrier height [MeV]",
+          "type": "float"
+        },
+        "Vc": {
+          "description": "Third-hump barrier height [MeV] (RIPL-3 extended table)",
           "type": "float"
         },
         "dVa": {
@@ -317,12 +358,20 @@
           "description": "Uncertainty on Vb [MeV]",
           "type": "float"
         },
+        "dVc": {
+          "description": "Third-hump barrier-height uncertainty [MeV]",
+          "type": "float"
+        },
         "dwa": {
           "description": "Uncertainty on hwa [MeV]",
           "type": "float"
         },
         "dwb": {
           "description": "Uncertainty on hwb [MeV]",
+          "type": "float"
+        },
+        "dwc": {
+          "description": "Third-hump curvature uncertainty [MeV]",
           "type": "float"
         },
         "hwa": {
@@ -333,8 +382,12 @@
           "description": "Outer barrier curvature [MeV]",
           "type": "float"
         },
+        "hwc": {
+          "description": "Third-hump curvature [MeV]",
+          "type": "float"
+        },
         "n": {
-          "description": "Target nucleus",
+          "description": "Fissioning nucleus",
           "type": "Nuclide"
         },
         "s": {
@@ -348,6 +401,10 @@
         "symb": {
           "description": "Outer saddle-point symmetry (S/GA/MA)",
           "type": "str"
+        },
+        "three_humped": {
+          "description": "Whether the RIPL-3 record is marked as three-humped",
+          "type": "bool"
         }
       },
       "key_type": "Nuclide",
@@ -357,12 +414,20 @@
     "empirical_barriers_new": {
       "entry_class": "Entry",
       "fields": {
+        "Deltaf": {
+          "description": "RIPL-3 pairing correlation at the fission saddle [MeV]",
+          "type": "float"
+        },
         "Va": {
           "description": "Inner barrier height [MeV]",
           "type": "float"
         },
         "Vb": {
           "description": "Outer barrier height [MeV]",
+          "type": "float"
+        },
+        "Vc": {
+          "description": "Third-hump barrier height [MeV] (RIPL-3 extended table)",
           "type": "float"
         },
         "dVa": {
@@ -373,12 +438,20 @@
           "description": "Uncertainty on Vb [MeV]",
           "type": "float"
         },
+        "dVc": {
+          "description": "Third-hump barrier-height uncertainty [MeV]",
+          "type": "float"
+        },
         "dwa": {
           "description": "Uncertainty on hwa [MeV]",
           "type": "float"
         },
         "dwb": {
           "description": "Uncertainty on hwb [MeV]",
+          "type": "float"
+        },
+        "dwc": {
+          "description": "Third-hump curvature uncertainty [MeV]",
           "type": "float"
         },
         "hwa": {
@@ -389,8 +462,12 @@
           "description": "Outer barrier curvature [MeV]",
           "type": "float"
         },
+        "hwc": {
+          "description": "Third-hump curvature [MeV]",
+          "type": "float"
+        },
         "n": {
-          "description": "Target nucleus",
+          "description": "Fissioning nucleus",
           "type": "Nuclide"
         },
         "s": {
@@ -404,6 +481,10 @@
         "symb": {
           "description": "Outer saddle-point symmetry (S/GA/MA)",
           "type": "str"
+        },
+        "three_humped": {
+          "description": "Whether the RIPL-3 record is marked as three-humped",
+          "type": "bool"
         }
       },
       "key_type": "Nuclide",
@@ -412,13 +493,119 @@
     },
     "hfb_barriers": {
       "entry_class": null,
-      "fields": {},
+      "fields": {
+        "Bin": {
+          "description": "Inner barrier height [MeV]",
+          "type": ""
+        },
+        "Bout": {
+          "description": "First outer barrier height [MeV]",
+          "type": ""
+        },
+        "Bout2": {
+          "description": "Second outer barrier height [MeV]",
+          "type": ""
+        },
+        "alphain": {
+          "description": "Inner barrier asymmetry [MeV^-1/2]",
+          "type": ""
+        },
+        "alphaout": {
+          "description": "First outer barrier asymmetry [MeV^-1/2]",
+          "type": ""
+        },
+        "alphaout2": {
+          "description": "Second outer barrier asymmetry [MeV^-1/2]",
+          "type": ""
+        },
+        "deltain": {
+          "description": "Inner barrier pairing correction [MeV]",
+          "type": ""
+        },
+        "deltaout": {
+          "description": "First outer barrier pairing correction [MeV]",
+          "type": ""
+        },
+        "deltaout2": {
+          "description": "Second outer barrier pairing correction [MeV]",
+          "type": ""
+        },
+        "hwin": {
+          "description": "Inner barrier curvature [MeV]",
+          "type": ""
+        },
+        "hwout": {
+          "description": "First outer barrier curvature [MeV]",
+          "type": ""
+        },
+        "hwout2": {
+          "description": "Second outer barrier curvature [MeV]",
+          "type": ""
+        },
+        "n": {
+          "description": "Fissioning nucleus",
+          "type": ""
+        }
+      },
       "key_type": "Nuclide",
       "n_entries": 0,
-      "status": "available"
+      "status": "no data in this release"
     },
     "hfbpath_bskg3": {
-      "status": "legacy/absent in this release"
+      "entry_class": "Entry",
+      "fields": {
+        "A": {
+          "description": "Mass number",
+          "type": "int"
+        },
+        "Egs": {
+          "description": "Ground-state binding energy [MeV]",
+          "type": "float"
+        },
+        "MI": {
+          "description": "Collective inertia MI_ATD [hbar^2/MeV] (wrt line number)",
+          "type": "list"
+        },
+        "Z": {
+          "description": "Charge number",
+          "type": "int"
+        },
+        "beta20": {
+          "description": "Quadrupole deformation parameter",
+          "type": "list"
+        },
+        "beta22": {
+          "description": "Quadrupole (triaxial) deformation parameter",
+          "type": "list"
+        },
+        "beta30": {
+          "description": "Octupole deformation parameter",
+          "type": "list"
+        },
+        "dE": {
+          "description": "Energy above ground state E-Egs [MeV]",
+          "type": "list"
+        },
+        "idx": {
+          "description": "Index flag: -1 ground state, 1 barrier, 2 well",
+          "type": "list"
+        },
+        "n": {
+          "description": "Fissioning nucleus",
+          "type": "Nuclide"
+        },
+        "nbeta": {
+          "description": "Number of beta deformation points",
+          "type": "int"
+        },
+        "sym": {
+          "description": "Element symbol from the title line",
+          "type": "str"
+        }
+      },
+      "key_type": "Nuclide",
+      "n_entries": 2491,
+      "status": "available"
     },
     "hfbpath_d1m": {
       "entry_class": "Entry",
@@ -460,7 +647,7 @@
           "type": "list"
         },
         "n": {
-          "description": "Target nucleus",
+          "description": "Fissioning nucleus",
           "type": "Nuclide"
         },
         "nbeta": {
@@ -475,6 +662,9 @@
       "key_type": "Nuclide",
       "n_entries": 45,
       "status": "available"
+    },
+    "hfbpath_hfb2007": {
+      "status": "legacy/absent in this release"
     },
     "nld_fis": {
       "entry_class": "Entry",
@@ -492,7 +682,7 @@
           "type": "str"
         },
         "n": {
-          "description": "Target nucleus",
+          "description": "Fissioning nucleus",
           "type": "Nuclide"
         },
         "negative_parity": {
@@ -506,6 +696,7 @@
       },
       "key_type": "Nuclide",
       "n_entries": 2467,
+      "sample": "Max1",
       "status": "available"
     },
     "rmf_axial": {
@@ -548,7 +739,7 @@
           "type": "list"
         },
         "n": {
-          "description": "Target nucleus",
+          "description": "Fissioning nucleus",
           "type": "Nuclide"
         },
         "nbeta": {
@@ -565,7 +756,60 @@
       "status": "available"
     },
     "rmf_triaxial": {
-      "status": "legacy/absent in this release"
+      "entry_class": "Entry",
+      "fields": {
+        "A": {
+          "description": "Mass number",
+          "type": "int"
+        },
+        "E0": {
+          "description": "E(0+) band-head energy [MeV]",
+          "type": "float"
+        },
+        "Egs": {
+          "description": "Ground-state energy [MeV]",
+          "type": "float"
+        },
+        "Mu": {
+          "description": "Collective inertia Mu",
+          "type": "list"
+        },
+        "Z": {
+          "description": "Charge number",
+          "type": "int"
+        },
+        "beta20": {
+          "description": "Quadrupole deformation parameter",
+          "type": "list"
+        },
+        "beta22": {
+          "description": "Quadrupole (triaxial) deformation parameter",
+          "type": "list"
+        },
+        "beta30": {
+          "description": "Octupole deformation parameter",
+          "type": "list"
+        },
+        "dE": {
+          "description": "Energy relative to ground state E-EGS [MeV]",
+          "type": "list"
+        },
+        "n": {
+          "description": "Fissioning nucleus",
+          "type": "Nuclide"
+        },
+        "nbeta": {
+          "description": "Number of beta deformation points",
+          "type": "int"
+        },
+        "sym": {
+          "description": "Element symbol from the header",
+          "type": "str"
+        }
+      },
+      "key_type": "Nuclide",
+      "n_entries": 45,
+      "status": "available"
     }
   },
   "gamma": {
@@ -686,7 +930,7 @@
         }
       },
       "key_type": "Nuclide",
-      "n_entries": 157,
+      "n_entries": 163,
       "status": "available"
     },
     "experiment_slo": {
@@ -806,7 +1050,7 @@
         }
       },
       "key_type": "Nuclide",
-      "n_entries": 157,
+      "n_entries": 163,
       "status": "available"
     },
     "experiment_slo_errors": {
@@ -926,7 +1170,7 @@
         }
       },
       "key_type": "Nuclide",
-      "n_entries": 157,
+      "n_entries": 163,
       "status": "available"
     },
     "experiment_smlo": {
@@ -1046,7 +1290,7 @@
         }
       },
       "key_type": "Nuclide",
-      "n_entries": 157,
+      "n_entries": 163,
       "status": "available"
     },
     "experiment_smlo_errors": {
@@ -1166,7 +1410,7 @@
         }
       },
       "key_type": "Nuclide",
-      "n_entries": 157,
+      "n_entries": 163,
       "status": "available"
     },
     "experiment_systematics_slo": {
@@ -1281,19 +1525,24 @@
           "type": "list"
         },
         "fE1": {
-          "description": "E1 strength column [mb/MeV for legacy gamma-strength-micro files; MeV^-3 for the D1M+QRPA fallback]",
+          "description": "E1 strength in the unit given by fE1_unit",
           "type": "list"
+        },
+        "fE1_unit": {
+          "description": "mb/MeV for RIPL-3 gamma-strength-micro files, MeV^-3 for the RIPL-4 D1M+QRPA tables",
+          "type": "str"
         }
       },
       "key_type": "Nuclide",
       "n_entries": 1,
+      "sample": "Fe-56",
       "status": "available"
     },
     "gsf_d1m": {
       "entry_class": "Entry",
       "fields": {
         "T": {
-          "description": "Temperature/excitation column labels [MeV]",
+          "description": "Column labels as printed. E1: excitation energy of the initial state, e.g. U=002MeV. M1: T=0 and T>0",
           "type": "list"
         },
         "U": {
@@ -1301,71 +1550,141 @@
           "type": "list"
         },
         "fE1": {
-          "description": "Cold-nucleus (T=0) E1 photon strength function [MeV^-3]",
+          "description": "E1 photon strength function for an initial state at zero excitation energy [MeV^-3]",
           "type": "list"
         },
         "fE1_T": {
-          "description": "Per-temperature E1 strength rows (rows = U, cols = T) [MeV^-3]",
+          "description": "E1 strength, one row per photon energy and one column per label in T [MeV^-3]",
           "type": "list"
         },
         "n": {
-          "description": "Target nucleus",
+          "description": "Nuclide whose photon strength is tabulated",
           "type": "Nuclide"
         }
       },
       "key_type": "Nuclide",
       "n_entries": 43,
+      "sample": "Z=26",
       "status": "available"
     },
-    "psf": {
-      "entry_class": "Entry",
+    "legacy_experimental_gdr": {
+      "entry_class": null,
       "fields": {
-        "E": {
-          "description": "Photon energy grid [MeV]",
-          "type": "list"
+        "CS1": {
+          "description": "First peak cross section [mb]",
+          "type": ""
         },
-        "columns": {
-          "description": "Column labels parsed from the file header",
-          "type": "list"
+        "CS2": {
+          "description": "Second peak cross section [mb]",
+          "type": ""
         },
-        "f": {
-          "description": "Photon strength function [MeV^-3]",
-          "type": "list"
+        "E1": {
+          "description": "First peak energy [MeV]",
+          "type": ""
         },
-        "filename": {
-          "description": "Source data file name",
-          "type": "str"
+        "E2": {
+          "description": "Second peak energy [MeV]",
+          "type": ""
+        },
+        "M": {
+          "description": "Number of Lorentzian peaks (1 or 2)",
+          "type": ""
+        },
+        "N": {
+          "description": "Number of fits listed for this nucleus",
+          "type": ""
+        },
+        "W1": {
+          "description": "First peak full width at half maximum [MeV]",
+          "type": ""
+        },
+        "W2": {
+          "description": "Second peak full width at half maximum [MeV]",
+          "type": ""
         },
         "n": {
-          "description": "Target nucleus",
-          "type": "Nuclide"
+          "description": "Target nucleus (A=0 denotes natural composition)",
+          "type": ""
         },
-        "rows": {
-          "description": "Raw numeric data table (one list per data line)",
-          "type": "list"
-        },
-        "source": {
-          "description": "Experimental technique category (subdirectory name)",
-          "type": "str"
+        "reference": {
+          "description": "Reference key",
+          "type": ""
         }
       },
       "key_type": "Nuclide",
-      "n_entries": 103,
-      "status": "available"
+      "n_entries": 0,
+      "status": "no data in this release"
+    },
+    "psf": {
+      "entry_class": null,
+      "fields": {
+        "E": {
+          "description": "Photon energy grid [MeV]",
+          "type": ""
+        },
+        "columns": {
+          "description": "Column labels parsed from the file header",
+          "type": ""
+        },
+        "f": {
+          "description": "Photon strength function [MeV^-3]; None if the file gives a limit or a relative strength",
+          "type": ""
+        },
+        "f_lower": {
+          "description": "Lower limit of the photon strength function [MeV^-3]",
+          "type": ""
+        },
+        "f_relative": {
+          "description": "Photon strength function in arbitrary units",
+          "type": ""
+        },
+        "f_upper": {
+          "description": "Upper limit of the photon strength function [MeV^-3]",
+          "type": ""
+        },
+        "filename": {
+          "description": "Source data file name",
+          "type": ""
+        },
+        "n": {
+          "description": "Nuclide whose photon strength is tabulated",
+          "type": ""
+        },
+        "rows": {
+          "description": "Raw numeric data table (one list per data line)",
+          "type": ""
+        },
+        "source": {
+          "description": "Experimental technique category (subdirectory name)",
+          "type": ""
+        }
+      },
+      "key_type": "Nuclide",
+      "n_entries": 0,
+      "sample": "the oslo category",
+      "status": "no data in this release"
     },
     "smlo_e1": {
       "entry_class": "Entry",
       "fields": {
         "Er1": {
-          "description": "SMLO Lorentzian peak energy [MeV]",
+          "description": "Energy of the first SMLO peak [MeV]",
+          "type": "float"
+        },
+        "Er2": {
+          "description": "Energy of the second SMLO peak, null for a one-peak nucleus [MeV]",
           "type": "float"
         },
         "S1": {
-          "description": "SMLO Lorentzian strength [TRK units]",
+          "description": "Strength of the first SMLO peak [TRK units]",
+          "type": "float"
+        },
+        "S2": {
+          "description": "Strength of the second SMLO peak, null for a one-peak nucleus [TRK units]",
           "type": "float"
         },
         "T": {
-          "description": "Temperature column labels (T=0.0..2.0 MeV)",
+          "description": "Column labels of fE1_T: nuclear temperature from T=0.0 to T=2.0, in MeV",
           "type": "list"
         },
         "U": {
@@ -1373,7 +1692,11 @@
           "type": "list"
         },
         "Wr1": {
-          "description": "SMLO Lorentzian width [MeV]",
+          "description": "Width of the first SMLO peak [MeV]",
+          "type": "float"
+        },
+        "Wr2": {
+          "description": "Width of the second SMLO peak, null for a one-peak nucleus [MeV]",
           "type": "float"
         },
         "beta": {
@@ -1389,12 +1712,13 @@
           "type": "list"
         },
         "n": {
-          "description": "Target nucleus",
+          "description": "Nuclide whose photon strength is tabulated",
           "type": "Nuclide"
         }
       },
       "key_type": "Nuclide",
       "n_entries": 1,
+      "sample": "U-238",
       "status": "available"
     },
     "smlo_m1": {
@@ -1409,64 +1733,99 @@
           "type": "list"
         },
         "fE1": {
-          "description": "Cold-nucleus (T=0) M1 photon strength function [MeV^-3]",
+          "description": "Legacy alias for the cold-nucleus M1 strength [MeV^-3]",
           "type": "list"
         },
         "fE1_T": {
+          "description": "Legacy alias for the M1 strength rows [MeV^-3]",
+          "type": "list"
+        },
+        "fM1": {
+          "description": "Cold-nucleus (T=0) M1 photon strength function [MeV^-3]",
+          "type": "list"
+        },
+        "fM1_T": {
           "description": "M1 strength rows (rows = U, cols = T=0 / T>0) [MeV^-3]",
           "type": "list"
         },
         "n": {
-          "description": "Target nucleus",
+          "description": "Nuclide whose photon strength is tabulated",
           "type": "Nuclide"
         }
       },
       "key_type": "Nuclide",
       "n_entries": 43,
+      "sample": "Z=26",
       "status": "available"
     },
     "theory_gdr": {
       "entry_class": null,
-      "fields": {},
-      "key_type": "Nuclide",
-      "n_entries": 0,
-      "status": "available"
-    },
-    "tlo": {
-      "entry_class": "Entry",
       "fields": {
-        "U": {
-          "description": "Photon-energy grid [MeV]",
-          "type": "list"
+        "E1": {
+          "description": "First GDR peak energy [MeV]",
+          "type": ""
         },
-        "beta": {
-          "description": "Ground-state beta deformation parameter (Delaroche et al.)",
-          "type": "float"
+        "E2": {
+          "description": "Second GDR peak energy [MeV]",
+          "type": ""
         },
-        "fE1": {
-          "description": "E1 dipole strength function [MeV^-3]",
-          "type": "list"
+        "W1": {
+          "description": "First GDR peak width [MeV]",
+          "type": ""
         },
-        "fE1_T": {
-          "description": "Full per-nucleus strength rows (rows = U) [MeV^-3]",
-          "type": "list"
+        "W2": {
+          "description": "Second GDR peak width [MeV]",
+          "type": ""
         },
-        "gamma": {
-          "description": "Ground-state gamma deformation parameter [deg]",
-          "type": "float"
-        },
-        "mode": {
-          "description": "Deformation mode flag (EFF = reduced near shells, INTER = interpolated odd nuclei, 5DCH = Delaroche et al.)",
-          "type": "str"
+        "eta": {
+          "description": "Deformation parameter (symmetry axis / perpendicular diameter)",
+          "type": ""
         },
         "n": {
           "description": "Target nucleus",
-          "type": "Nuclide"
+          "type": ""
         }
       },
       "key_type": "Nuclide",
-      "n_entries": 53,
-      "status": "available"
+      "n_entries": 0,
+      "status": "no data in this release"
+    },
+    "tlo": {
+      "entry_class": null,
+      "fields": {
+        "U": {
+          "description": "Photon-energy grid [MeV]",
+          "type": ""
+        },
+        "beta": {
+          "description": "Ground-state beta deformation parameter (Delaroche et al.)",
+          "type": ""
+        },
+        "fE1": {
+          "description": "E1 dipole strength function [MeV^-3]",
+          "type": ""
+        },
+        "fE1_T": {
+          "description": "Full per-nucleus strength rows (rows = U) [MeV^-3]",
+          "type": ""
+        },
+        "gamma": {
+          "description": "Ground-state gamma deformation parameter [deg]",
+          "type": ""
+        },
+        "mode": {
+          "description": "Deformation mode flag (EFF = reduced near shells, INTER = interpolated odd nuclei, 5DCH = Delaroche et al.)",
+          "type": ""
+        },
+        "n": {
+          "description": "Nuclide whose photon strength is tabulated",
+          "type": ""
+        }
+      },
+      "key_type": "Nuclide",
+      "n_entries": 0,
+      "sample": "Z=34",
+      "status": "no data in this release"
     }
   },
   "levels": {
@@ -1542,7 +1901,7 @@
           "type": "Nuclide"
         },
         "sigma": {
-          "description": "Spin cutoff parameter",
+          "description": "Spin cutoff parameter (None if not determined)",
           "type": "float"
         }
       },
@@ -1558,7 +1917,7 @@
           "type": "list"
         },
         "gammas": {
-          "description": "Dict of gamma transitions by level index",
+          "description": "Dict of gamma transitions by one-based source level number",
           "type": "dict"
         },
         "levels": {
@@ -1580,15 +1939,15 @@
       "entry_class": "Entry",
       "fields": {
         "Err": {
-          "description": "Uncertainty on mass excess [MeV]",
+          "description": "Uncertainty on the measured or recommended mass excess [MeV]",
           "type": "float"
         },
         "Mexp": {
-          "description": "Experimental mass excess [MeV]",
+          "description": "Measured or recommended atomic mass excess [MeV]",
           "type": "float"
         },
         "flag": {
-          "description": "Data quality flag (0=measured, 1=extrapolated)",
+          "description": "Data quality flag (1=recommended, 2=measured)",
           "type": "int"
         },
         "n": {
@@ -1720,10 +2079,51 @@
     },
     "frdm1995": {
       "entry_class": null,
-      "fields": {},
+      "fields": {
+        "Emic": {
+          "description": "Microscopic correction energy [MeV]",
+          "type": ""
+        },
+        "Err": {
+          "description": "Uncertainty on mass excess [MeV]",
+          "type": ""
+        },
+        "Mexp": {
+          "description": "Experimental mass excess [MeV]",
+          "type": ""
+        },
+        "Mth": {
+          "description": "Calculated FRDM1995 mass excess [MeV]",
+          "type": ""
+        },
+        "beta2": {
+          "description": "Quadrupole deformation",
+          "type": ""
+        },
+        "beta3": {
+          "description": "Octupole deformation",
+          "type": ""
+        },
+        "beta4": {
+          "description": "Hexadecapole deformation",
+          "type": ""
+        },
+        "beta6": {
+          "description": "Hexacontatetrapole deformation",
+          "type": ""
+        },
+        "flag": {
+          "description": "Data quality flag (0=no exp, 1=recommended, 2=measured)",
+          "type": ""
+        },
+        "n": {
+          "description": "Target nucleus",
+          "type": ""
+        }
+      },
       "key_type": "Nuclide",
       "n_entries": 0,
-      "status": "available"
+      "status": "no data in this release"
     },
     "frdm2012": {
       "entry_class": "Entry",
@@ -1775,10 +2175,63 @@
     },
     "hfb14": {
       "entry_class": null,
-      "fields": {},
+      "fields": {
+        "Err": {
+          "description": "Uncertainty on mass excess [MeV]",
+          "type": ""
+        },
+        "Mexp": {
+          "description": "Experimental mass excess [MeV]",
+          "type": ""
+        },
+        "Mth": {
+          "description": "Calculated HFB-14 mass excess [MeV]",
+          "type": ""
+        },
+        "an": {
+          "description": "Neutron density diffuseness [fm]",
+          "type": ""
+        },
+        "ap": {
+          "description": "Proton density diffuseness [fm]",
+          "type": ""
+        },
+        "beta2": {
+          "description": "Quadrupole deformation",
+          "type": ""
+        },
+        "beta4": {
+          "description": "Hexadecapole deformation",
+          "type": ""
+        },
+        "flag": {
+          "description": "Data quality flag (0=no exp, 1=recommended, 2=measured)",
+          "type": ""
+        },
+        "n": {
+          "description": "Target nucleus",
+          "type": ""
+        },
+        "rhon": {
+          "description": "Neutron density amplitude [fm^-3]",
+          "type": ""
+        },
+        "rhop": {
+          "description": "Proton density amplitude [fm^-3]",
+          "type": ""
+        },
+        "rn": {
+          "description": "Neutron density radius [fm]",
+          "type": ""
+        },
+        "rp": {
+          "description": "Proton density radius [fm]",
+          "type": ""
+        }
+      },
       "key_type": "Nuclide",
       "n_entries": 0,
-      "status": "available"
+      "status": "no data in this release"
     },
     "hfb27": {
       "entry_class": "Entry",
@@ -1848,7 +2301,11 @@
           "type": "float"
         },
         "Esh": {
-          "description": "Shell correction energy [MeV]",
+          "description": "Shell correction energy, null where the source column holds minus the binding energy [MeV]",
+          "type": "float"
+        },
+        "Esh_column": {
+          "description": "Number printed in the source column labeled Esh [MeV]",
           "type": "float"
         },
         "Mexp": {
@@ -1888,30 +2345,150 @@
   "optical": {
     "deformations": {
       "entry_class": "DeformationEntry",
-      "fields": {},
+      "fields": {
+        "A": {
+          "description": "Mass number",
+          "type": ""
+        },
+        "Ex": {
+          "description": "Excitation energy [MeV]",
+          "type": ""
+        },
+        "L": {
+          "description": "Order of deformation (2=quadrupole, 3=octupole)",
+          "type": ""
+        },
+        "Z": {
+          "description": "Atomic number",
+          "type": ""
+        },
+        "beta": {
+          "description": "Deformation parameter value",
+          "type": ""
+        },
+        "element": {
+          "description": "Element symbol",
+          "type": ""
+        },
+        "parity": {
+          "description": "Parity (+1, -1, or 0 if unknown)",
+          "type": ""
+        },
+        "reference": {
+          "description": "Data source",
+          "type": ""
+        },
+        "spin": {
+          "description": "Spin of the excited level",
+          "type": ""
+        }
+      },
       "key_type": "tuple",
       "n_entries": 1423,
       "status": "available"
     },
     "index": {
       "entry_class": "IndexEntry",
-      "fields": {},
+      "fields": {
+        "A_max": {
+          "description": "Maximum target mass number",
+          "type": ""
+        },
+        "A_min": {
+          "description": "Minimum target mass number",
+          "type": ""
+        },
+        "E_max": {
+          "description": "Maximum valid energy [MeV]",
+          "type": ""
+        },
+        "E_min": {
+          "description": "Minimum valid energy [MeV]",
+          "type": ""
+        },
+        "Z_max": {
+          "description": "Maximum target atomic number",
+          "type": ""
+        },
+        "Z_min": {
+          "description": "Minimum target atomic number",
+          "type": ""
+        },
+        "dispersive": {
+          "description": "Uses dispersion relations",
+          "type": ""
+        },
+        "first_author": {
+          "description": "First author name",
+          "type": ""
+        },
+        "iref": {
+          "description": "Library reference number (unique ID)",
+          "type": ""
+        },
+        "model_type": {
+          "description": "Model type ('spher.', 'CC rot.', 'CC vib.', 'CC soft')",
+          "type": ""
+        },
+        "projectile": {
+          "description": "Incident particle ('n', 'p', 'd', 't', 'He3', 'a')",
+          "type": ""
+        },
+        "ref_num": {
+          "description": "Reference number in the list published with this index",
+          "type": ""
+        },
+        "relativistic": {
+          "description": "Uses relativistic kinematics",
+          "type": ""
+        }
+      },
       "key_type": "int",
-      "n_entries": 581,
+      "n_entries": 587,
       "status": "available"
     },
     "potentials": {
       "entry_class": "CoupledChannelOMP",
-      "fields": {},
+      "fields": {
+        "components": {
+          "description": "List of 6 potential components",
+          "type": ""
+        },
+        "coulomb": {
+          "description": "List of Coulomb parameter sets",
+          "type": ""
+        },
+        "flags": {
+          "description": "Model and physics flags",
+          "type": ""
+        },
+        "header": {
+          "description": "Metadata (iref, author, reference, summary)",
+          "type": ""
+        },
+        "validity": {
+          "description": "Energy, Z, and A validity ranges",
+          "type": ""
+        }
+      },
       "key_type": "int",
-      "n_entries": 584,
+      "n_entries": 587,
       "status": "available"
     },
     "references": {
       "entry_class": "Reference",
-      "fields": {},
+      "fields": {
+        "citation": {
+          "description": "Full bibliographic citation",
+          "type": ""
+        },
+        "ref_num": {
+          "description": "Reference number in the library",
+          "type": ""
+        }
+      },
       "key_type": "int",
-      "n_entries": 143,
+      "n_entries": 147,
       "status": "available"
     },
     "rop2013": {
@@ -1986,12 +2563,20 @@
           "description": "Uncertainty on Str_BNL [10^-4]",
           "type": "float"
         },
+        "estimated_from_D1": {
+          "description": "RIPL-3 flag: D0 and its uncertainty were estimated from D1",
+          "type": "bool"
+        },
         "n": {
           "description": "Target nucleus",
           "type": "Nuclide"
         },
         "parity": {
           "description": "Parity of the target ground state",
+          "type": "str"
+        },
+        "reference": {
+          "description": "RIPL-3 source/reference key",
           "type": "str"
         },
         "sym": {
@@ -2066,12 +2651,20 @@
           "description": "Uncertainty on Str_BNL [10^-4]",
           "type": "float"
         },
+        "estimated_from_D1": {
+          "description": "RIPL-3 flag: D0 and its uncertainty were estimated from D1",
+          "type": "bool"
+        },
         "n": {
           "description": "Target nucleus",
           "type": "Nuclide"
         },
         "parity": {
           "description": "Parity of the target ground state",
+          "type": "str"
+        },
+        "reference": {
+          "description": "RIPL-3 source/reference key",
           "type": "str"
         },
         "sym": {

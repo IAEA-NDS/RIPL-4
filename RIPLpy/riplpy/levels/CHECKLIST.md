@@ -43,5 +43,4 @@ Result: **11/11 tests passing**
 ## Notes / Deferred
 
 - `read_ascii_file` in `discrete.py` carries some pre-existing comments referencing legacy parsing quirks; no behavioral changes were made.
-- `write_ascii_file` in `discrete.py` still has `@TODO` markers for placeholder integer/float fields in the header record; roundtrip-comparable but not field-perfect.
 - HTML readme is not parsed (intentional).

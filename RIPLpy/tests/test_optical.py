@@ -31,6 +31,8 @@ class TestFortranFloatParser:
         assert parse_fortran_float("1.00000+3") == pytest.approx(1.0e+3)
         assert parse_fortran_float("-1.00000-3") == pytest.approx(-1.0e-3)
         assert parse_fortran_float("2.5-2") == pytest.approx(2.5e-2)
+        # The nearest number, as for the same value with an E.
+        assert parse_fortran_float("1.1-2") == 1.1e-2
 
     def test_zero_values(self):
         """Test parsing zero and near-zero values."""
@@ -399,6 +401,7 @@ class TestOMPDatabase:
 
         spherical_db = db.filter_spherical()
         assert len(spherical_db.data) == db.n_spherical
+        assert spherical_db.n_spherical == db.n_spherical and spherical_db.n_coupled_channel == 0
 
         for omp in spherical_db.data.values():
             assert isinstance(omp, SphericalOMP)
@@ -806,8 +809,56 @@ class TestROP2013:
         assert len(optical.db.rop2013) > 0
 
 
+def test_koning_mass_coefficient_is_not_an_energy_slope(ripl_path):
+    db = optical.omp.load(directory=ripl_path)
+    strength = db.get(2405).components[0].energy_ranges[0].strength
+    assert strength.is_koning_form
+    assert strength.V0 == 59.30
+    assert strength.values[1] == -0.024
+    assert strength.energy_dep is None
+
+
+def test_coulomb_range_without_count_in_2026_record():
+    from riplpy.optical.spherical import parse_coulomb_parameters
+
+    # Reference 5420 omits the range count. The following line belongs
+    # to the isotope block and must stay in the iterator.
+    lines = iter(['   200.000     .0000    1.6301     .0000     .0000     .0000     .4910    .00000',
+                  '    4'])
+    ranges = parse_coulomb_parameters(lines)
+    assert [(row.ecoul, row.rcoul, row.acoul) for row in ranges] == [(200.0, 1.6301, 0.491)]
+    assert next(lines).strip() == '4'
+
+
 class TestAtomki:
     """Tests for the ATOMKI alpha-OMP gnu lazy reader."""
+
+    @pytest.mark.parametrize('aux', [False, True])
+    def test_radial_profile_column_variants(self, tmp_path, aux):
+        atomki = optical.atomki
+        source = tmp_path / atomki.filename_for(79, 248)
+        rows = '0.025 -186.442 0.25 -186.192\n0.05 -186.4 0.2 -186.2' if aux else (
+            '0.025 -186.442\n0.05 -186.4')
+        source.write_text(
+            'Potential for AP = 4 and AT = 248 (non-magic), VC for ZP = 2, ZT = 79\n'
+            'JR0 = 299.102 MeV*fm^3, r_rms = 4.7774 fm, lambda = 1.2404 for JR = 371.0\n'
+            '1\n' + rows + ('\n0.075 -186 bad 0.1\n' if aux else '\n0.075 bad\n')
+        )
+        entry = atomki.load_nucleus(79, 248, directory=str(tmp_path))
+        assert entry.r == [0.025, 0.05]
+        assert entry.U_real == [-186.442, -186.4]
+        assert entry.U_aux1 == ([0.25, 0.2] if aux else [])
+        assert entry.U_aux2 == ([-186.192, -186.2] if aux else [])
+
+    def test_heading_without_the_projectile_charge(self, tmp_path):
+        """More than half of the RIPL-4 files do not name it, for example z036a063a."""
+        atomki = optical.atomki
+        (tmp_path / atomki.filename_for(36, 63)).write_text(
+            'Potential for AP =   4 and AT =  63 (semi-magic)\n'
+            'JR0 =  284.346 MeV*fm^3, r_rms =  4.7398 fm, lambda =  1.3047 for JR =  371.0\n'
+            ' 1.0\n 0.025 -1.9e+02\n')
+        entry = atomki.load_nucleus(36, 63, directory=str(tmp_path))
+        assert (entry.AP, entry.ZP, entry.magic) == (4, None, True)
 
     def test_atomki_load_nucleus(self, ripl_path):
         """Loading a single nucleus returns a populated profile."""
@@ -844,3 +895,39 @@ class TestAtomki:
         """filename_for() produces the canonical 3-digit zero-padded name."""
         assert optical.atomki.filename_for(26, 42) == 'z026a042a_talys_alphaomp9real.gnu'
         assert optical.atomki.filename_for(8, 16) == 'z008a016a_talys_alphaomp9real.gnu'
+
+
+class TestCitations:
+    """The reference lists break lines at column 72, also inside words."""
+
+    def test_wrapped_lines_are_joined_as_printed(self, tmp_path):
+        path = tmp_path / 'references'
+        path.write_text(
+            '  1.  P.G.Young and E.D.Arthur, Proc.Int.Conf.Nucl.Data Sci.and Tech.,Ju\n'
+            '      lich (1992) p894\n'
+            '  2.  xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n'
+            '      105.\n')
+        db = optical.references.load(file_path=str(path))
+        assert db.get(1).citation.endswith('Sci.and Tech.,Julich (1992) p894')
+        # A line one column short ends in a space. The second line is a page number.
+        assert db.get(2).citation == 'x' * 65 + ' 105.'
+        assert len(db.data) == 2
+
+    def test_source_list(self, ripl_path):
+        db = optical.references.load(directory=ripl_path)
+        assert db.get(99).citation == (
+            'A.J.Koning, J.P.Delaroche, Nucl. Phys. A713, 231 (2003) [Global potential].')
+        assert len(db.search('Julich').data) >= 1
+        assert len(db.data) == 147 and all(entry.citation for entry in db.data.values())
+        assert db.get(146).citation.endswith('105.')
+
+
+def test_unreadable_potentials_are_reported(tmp_path, ripl_path):
+    source = os.path.join(ripl_path, 'optical', 'om-summary-2026', 'om-parameter-u.dat')
+    with open(source, encoding='utf-8') as fp:
+        text = fp.read(40000)
+    path = tmp_path / 'om-parameter-u.dat'
+    path.write_text(text[:text.rindex('+' * 20)].rstrip('+\n')[:-300])
+    with pytest.warns(UserWarning, match='1 potential .* could not be read'):
+        db = optical.omp.load(file_path=str(path))
+    assert len(db.data) > 1

@@ -2,7 +2,7 @@
 """Optical Model Potential (OMP) section of RIPL.
 
 This module provides access to the RIPL optical model parameter library,
-containing ~584 optical model potentials for various projectiles and targets.
+containing 587 optical model potentials for various projectiles and targets.
 
 Submodules:
     config: Configuration and file paths
@@ -34,7 +34,11 @@ Example:
     >>> entry = optical.atomki.load_nucleus(Z=26, A=42)
 """
 
+import warnings as _warnings
+
 # RIPLpy
+from riplpy.exceptions import DamagedFileWarning
+from riplpy.config import warns_if_missing as _warns_if_missing
 from riplpy.db import _DbAccessor
 
 # Local imports
@@ -53,13 +57,13 @@ from . import atomki
 db = _DbAccessor()
 
 
+@_warns_if_missing
 def load(directory: str = None) -> None:
     """Load the optical model database from the RIPL directory.
 
     Each underlying loader is wrapped in a try/except so that a missing or
-    malformed data file emits a warning via :data:`riplpy.logger` instead of
-    aborting the whole section. Subsequent attributes on :data:`optical.db`
-    will simply be absent.
+    malformed data file emits a warning instead of aborting the whole section.
+    Subsequent attributes on :data:`optical.db` will simply be absent.
 
     Args:
         directory: Path to the RIPL database directory. If not provided,
@@ -79,38 +83,42 @@ def load(directory: str = None) -> None:
     from riplpy import config as riplpy_config
     from riplpy import logger
 
-    if directory is None:
-        directory = riplpy_config.get_path()
+    directory = riplpy_config.resolve_directory(directory)
 
-    # Load the index
-    try:
-        db.index = index.load(directory=directory)
-    except FileNotFoundError as exc:
-        logger.warning("optical: index file missing, skipping: %s", exc)
+    absent = []
+    for name, module, description in (
+        ('index', index, 'index file'),
+        ('potentials', omp, 'potential parameter file'),
+        ('deformations', deformations, 'deformations file'),
+        ('references', references, 'references file'),
+        ('rop2013', rop2013, 'ROP2013za.dat'),  # Avrigeanu revised alpha ROP table
+    ):
+        # Drop what an earlier load() read, possibly from another installation.
+        if hasattr(db, name):
+            delattr(db, name)
+        try:
+            setattr(db, name, module.load(directory=directory))
+        except FileNotFoundError as exc:
+            logger.warning("optical: %s missing, skipping: %s", description, exc)
+            absent.append(name)
+    db._absent = tuple(absent)
 
-    # Load the main OMP library
-    try:
-        db.potentials = omp.load(directory=directory)
-    except FileNotFoundError as exc:
-        logger.warning("optical: potential parameter file missing, skipping: %s", exc)
-
-    # Load deformations
-    try:
-        db.deformations = deformations.load(directory=directory)
-    except FileNotFoundError as exc:
-        logger.warning("optical: deformations file missing, skipping: %s", exc)
-
-    # Load references
-    try:
-        db.references = references.load(directory=directory)
-    except FileNotFoundError as exc:
-        logger.warning("optical: references file missing, skipping: %s", exc)
-
-    # Load the ROP2013 (Avrigeanu revised alpha ROP) table
-    try:
-        db.rop2013 = rop2013.load(directory=directory)
-    except FileNotFoundError as exc:
-        logger.warning("optical: ROP2013za.dat missing, skipping: %s", exc)
+    if hasattr(db, 'index') and hasattr(db, 'references'):
+        unmatched = db.index.unmatched_references(db.references)
+        if unmatched:
+            _warnings.warn(
+                f"{len(unmatched)} of {len(db.index.data)} optical potentials have a reference number "
+                "that leads to another author's paper, because this RIPL tree lacks "
+                "optical/om-summary-2026. Take citations from the potentials themselves "
+                "(header.reference), not from the reference list.",
+                UserWarning, stacklevel=3)
+    if hasattr(db, 'index') and hasattr(db, 'potentials'):
+        absent = sorted(set(db.index.data) - set(db.potentials.data))
+        if absent:
+            listed = ', '.join(map(str, absent[:10])) + (', ...' if len(absent) > 10 else '')
+            _warnings.warn(
+                f"{len(absent)} potentials of the optical index are not in the parameter file "
+                f"that was read: {listed}", DamagedFileWarning, stacklevel=3)
 
 
 def load_modified_potentials(directory: str = None):
