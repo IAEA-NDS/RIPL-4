@@ -71,7 +71,7 @@ __all__ = (
 # Config key for the parent directory (subdirs Max1/Max2/Max3/Min1/Min2)
 CONFIG_KEY = 'fission_nld_bskg3_dir'
 
-# Recognised saddle/well sub-directories
+# Recognized saddle/well sub-directories
 SADDLES = ('Max1', 'Max2', 'Max3', 'Min1', 'Min2')
 
 # Banner middle line:
@@ -80,8 +80,14 @@ _HEADER_RE = _re.compile(
     r"Z\s*=\s*(\d+)\s+A\s*=\s*(\d+)\s*:\s*(Positive|Negative)-Parity"
     r".*?b2\s*=\s*(-?\d+(?:\.\d+)?)\s+b2\s*=\s*(-?\d+(?:\.\d+)?)"
     r"\s+b30\s*=\s*(-?\d+(?:\.\d+)?)\s+b40\s*=\s*(-?\d+(?:\.\d+)?)"
-    r"\s+Icr\s*=\s*(-?\d+(?:\.\d+)?)",
+    r"\s+Icr\s*=\s*(-?\d+(?:\.\d+)?)(?!\S)",
     _re.IGNORECASE,
+)
+_RIPL3_HEADER_RE = _re.compile(
+    r"Z\s*=\s*(\d+)\s+A\s*=\s*(\d+)\s*:\s*(Positive|Negative)-Parity"
+    r".*?B\s*=\s*(-?\d+(?:\.\d+)?)\s+hw\s*=\s*(-?\d+(?:\.\d+)?)"
+    r"\s+b2\s*=\s*(-?\d+(?:\.\d+)?)\s+b3\s*=\s*(-?\d+(?:\.\d+)?)"
+    r"\s+b4\s*=\s*(-?\d+(?:\.\d+)?)(?!\S)", _re.IGNORECASE,
 )
 
 # ========================
@@ -91,7 +97,7 @@ def parse_header(line: str) -> tuple | None:
     """Parse a banner middle line.
 
     Returns ``(Z, A, parity, b2, b30, b40, Icr)`` where parity is +1/-1,
-    or ``None`` if the line is not a recognisable banner.
+    or ``None`` if the line is not a recognizable banner.
     """
     m = _HEADER_RE.search(line)
     if not m:
@@ -104,6 +110,17 @@ def parse_header(line: str) -> tuple | None:
     b40 = float(m.group(7))
     Icr = float(m.group(8))
     return Z, A, parity, b2, b30, b40, Icr
+
+
+def _parse_ripl3_header(line: str) -> tuple | None:
+    """Parse RIPL-3 saddle-table metadata, including B and hw."""
+    m = _RIPL3_HEADER_RE.search(line)
+    if not m:
+        return None
+    Z, A = int(m.group(1)), int(m.group(2))
+    parity = 1 if m.group(3).lower() == 'positive' else -1
+    B, hw, b2, b3, b4 = (float(m.group(i)) for i in range(4, 9))
+    return Z, A, parity, b2, b3, b4, None, B, hw
 
 
 def read_ascii_file(fpath: str, label: str) -> dict:
@@ -120,6 +137,7 @@ def read_ascii_file(fpath: str, label: str) -> dict:
     cur_meta = None
     cur_data = None
     in_data = False
+    unreadable = 0
 
     def _flush():
         if cur_n is None or cur_data is None:
@@ -130,29 +148,40 @@ def read_ascii_file(fpath: str, label: str) -> dict:
         d[cur_n][key] = {
             'b2': cur_meta[0], 'b30': cur_meta[1], 'b40': cur_meta[2],
             'Icr': cur_meta[3],
+            'B': cur_meta[4], 'hw': cur_meta[5],
             'U': cur_data['U'], 'T': cur_data['T'],
             'NCUMUL': cur_data['NCUMUL'],
             'RHOOBS': cur_data['RHOOBS'], 'RHOTOT': cur_data['RHOTOT'],
             'rho_J': cur_data['rho_J'],
         }
 
-    with open(fpath, 'r', encoding='utf-8', errors='replace') as fp:
-        for raw in fp:
+    with _db.open_input(fpath) as fp:
+        for raw in _db.table_lines(fp):
             stripped = raw.strip()
             if not stripped:
                 continue
 
             if stripped.startswith('*') and 'Z=' in stripped and 'A=' in stripped:
                 hdr = parse_header(stripped)
-                if hdr is None:
-                    continue
+                is_ripl3 = hdr is None
+                if is_ripl3:
+                    hdr = _parse_ripl3_header(stripped)
                 # Close any in-progress block before opening the next one.
                 _flush()
+                if hdr is None:
+                    # The rows that follow belong to an unknown nuclide.
+                    cur_data = None
+                    unreadable += 1
+                    continue
 
-                Z, A, parity, b2, b30, b40, Icr = hdr
+                if is_ripl3:
+                    Z, A, parity, b2, b30, b40, Icr, B, hw = hdr
+                else:
+                    Z, A, parity, b2, b30, b40, Icr = hdr
+                    B = hw = None
                 cur_n = _c.Nuclide(Z=Z, A=A)
                 cur_parity = parity
-                cur_meta = (b2, b30, b40, Icr)
+                cur_meta = (b2, b30, b40, Icr, B, hw)
                 if cur_n not in d:
                     d[cur_n] = {
                         'n': cur_n, 'Z': Z, 'A': A,
@@ -168,31 +197,32 @@ def read_ascii_file(fpath: str, label: str) -> dict:
                 continue
 
             # Banner rule lines (only asterisks).
-            if stripped.startswith('*'):
+            if not stripped.strip('*'):
                 continue
 
             # Column-header line.
             if 'U[MeV]' in stripped or 'RHOTOT' in stripped:
+                if cur_data and cur_data['U']:
+                    # The heading of this block is missing, so its nuclide is unknown.
+                    _flush()
+                    cur_data = None
+                    unreadable += 1
                 in_data = True
+                spins = len(_re.findall(r'\bJ=', stripped))
                 continue
 
-            if in_data and cur_data is not None:
-                tokens = stripped.split()
-                if len(tokens) < 5:
+            if cur_n is not None:
+                values = _db.read_density_row(stripped, spins) if in_data and cur_data else None
+                if values is None:
+                    unreadable += 1
                     continue
-                try:
-                    cur_data['U'].append(float(tokens[0]))
-                    cur_data['T'].append(float(tokens[1]))
-                    cur_data['NCUMUL'].append(float(tokens[2]))
-                    cur_data['RHOOBS'].append(float(tokens[3]))
-                    cur_data['RHOTOT'].append(float(tokens[4]))
-                    cur_data['rho_J'].append([float(v) for v in tokens[5:]])
-                except (ValueError, IndexError):
-                    _logger.debug(f"Skipping malformed line: {stripped}")
-                    continue
+                for name, value in zip(('U', 'T', 'NCUMUL', 'RHOOBS', 'RHOTOT'), values):
+                    cur_data[name].append(value)
+                cur_data['rho_J'].append(values[5:])
 
-    # Finalise the last block.
+    # Finalize the last block.
     _flush()
+    _db.warn_unreadable_rows(fpath, unreadable)
 
     return d
 
@@ -206,6 +236,8 @@ class ParityData:
         b30: Octupole axial deformation parameter
         b40: Hexadecapole deformation parameter
         Icr: Cranking moment of inertia
+        B: RIPL-3 saddle barrier energy [MeV], if supplied by the source
+        hw: RIPL-3 barrier curvature [MeV], if supplied by the source
         U: Excitation energy grid [MeV]
         T: Nuclear temperature [MeV]
         NCUMUL: Cumulative number of levels
@@ -218,6 +250,8 @@ class ParityData:
     b30   : float = 0.0
     b40   : float = 0.0
     Icr   : float = 0.0
+    B     : float = None
+    hw    : float = None
     U     : list = _field(default_factory=list)
     T     : list = _field(default_factory=list)
     NCUMUL: list = _field(default_factory=list)
@@ -244,6 +278,7 @@ def _to_parity(block: dict | None) -> ParityData | None:
         return None
     return ParityData(
         b2=block['b2'], b30=block['b30'], b40=block['b40'], Icr=block['Icr'],
+        B=block.get('B'), hw=block.get('hw'),
         U=block['U'], T=block['T'], NCUMUL=block['NCUMUL'],
         RHOOBS=block['RHOOBS'], RHOTOT=block['RHOTOT'], rho_J=block['rho_J'],
     )
@@ -254,7 +289,7 @@ class Entry(_db.NuclideDatabaseEntry):
     """An entry in a BSkG3 fission saddle/well level-density database.
 
     Attributes:
-        n: Target nucleus
+        n: Fissioning nucleus
         Z: Charge number
         A: Mass number
         label: Saddle/well label (Max1, Max2, Max3, Min1, Min2)
@@ -270,7 +305,7 @@ class Entry(_db.NuclideDatabaseEntry):
     negative_parity: ParityData = None
 
     _field_info: _ClassVar[dict] = {
-        'n':               'Target nucleus',
+        'n':               'Fissioning nucleus',
         'Z':               'Charge number',
         'A':               'Mass number',
         'label':           'Saddle/well label (Max1/Max2/Max3/Min1/Min2)',
@@ -303,8 +338,9 @@ class Database(_db.Database):
         if not _os.path.isdir(sub):
             _logger.warning(f"Fission NLD directory not found: {sub}")
             return
+        _db.warn_missing_files(sub)
         for fn in sorted(_os.listdir(sub)):
-            if fn.endswith('.dat') and fn.startswith('z'):
+            if fn.startswith('z') and (fn.endswith('.dat') or '.' not in fn):
                 self.load_file(_os.path.join(sub, fn), label)
 
 
@@ -314,6 +350,8 @@ class Database(_db.Database):
 def _base_directory(directory: str = None) -> str:
     """Resolve the absolute ``nld-fis-bskg3`` parent directory."""
     base = _config.resolve_directory(directory)
+    if _config.get_version(base) == 'ripl3':
+        return _config.resolve_data_dir('fission_saddle_densities', base)
     rel = _config.get_data_file_path(CONFIG_KEY)
     return _os.path.join(base, rel)
 
@@ -330,11 +368,12 @@ def load_element(Z: int, saddle: str, directory: str = None) -> "Database":
     """Load a single per-Z file from the ``saddle`` sub-directory."""
     _check_saddle(saddle)
     sub = _os.path.join(_base_directory(directory), saddle)
-    fpath = _os.path.join(sub, f"z{Z:03d}.dat")
+    extension = '' if _config.get_version(directory or _config.get_path()) == 'ripl3' else '.dat'
+    fpath = _os.path.join(sub, f"z{Z:03d}{extension}")
     db = Database()
     if _os.path.exists(fpath):
         db.load_file(fpath, saddle)
-    else:
+    elif not _db.warn_if_published_missing(fpath):
         _logger.warning(f"Fission NLD file not found: {fpath}")
     return db
 

@@ -18,6 +18,7 @@ import logging as _logging
 
 # RIPLpy
 import riplpy.db as _db
+import riplpy.config as _config
 from riplpy.config import resolve_directory as _resolve_directory
 from . import hfb as _hfb
 
@@ -38,23 +39,28 @@ class Database(_hfb.Database):
 
     # Overridden by per-model subclasses
     local_data_dir: str = ""
+    layout_key: str = ""
+
+    def _data_dir(self, directory: str) -> str:
+        if self.layout_key:
+            return _config.resolve_data_dir(self.layout_key, directory)
+        return _os.path.join(directory, self.local_data_dir)
 
     def load_all(self, directory: str) -> None:
-        """Load all per-Z .tab files from the model directory."""
-        db_loc = _os.path.join(directory, self.local_data_dir)
+        """Make every element available. The file of an element is read when it is first used."""
+        db_loc = self._data_dir(directory)
         if not _os.path.exists(db_loc):
             _logger.warning(f"Combinatorial level density directory not found: {db_loc}")
             return
-        for fn in sorted(_os.listdir(db_loc)):
-            if fn.endswith('.tab'):
-                self.load(_os.path.join(db_loc, fn))
+        self._load_element_files([_os.path.join(db_loc, fn) for fn in sorted(_os.listdir(db_loc))
+                                  if fn.endswith('.tab')])
 
     def load_element(self, Z: int, directory: str) -> None:
         """Load the .tab file for a specific element."""
-        fpath = _os.path.join(directory, self.local_data_dir, f"z{Z:03d}.tab")
+        fpath = _os.path.join(self._data_dir(directory), f"z{Z:03d}.tab")
         if _os.path.exists(fpath):
             self.load(fpath)
-        else:
+        elif not _db.warn_if_published_missing(fpath):
             _logger.warning(f"Combinatorial level density file not found: {fpath}")
 
 

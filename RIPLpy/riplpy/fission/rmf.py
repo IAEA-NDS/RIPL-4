@@ -73,9 +73,9 @@ CONFIG_KEYS = {
 
 # Header: '# Z = 95  A = 239 Am  nbeta= 131  Egs= 0.000 MeV  E(0+)= 0.0000 MeV'
 _HEADER_RE = _re.compile(
-    r"Z\s*=\s*(\d+).*?A\s*=\s*(\d+)\s*([A-Za-z]{1,2})?.*?"
-    r"nbeta\s*=\s*(\d+).*?Egs\s*=\s*(-?\d+(?:\.\d+)?).*?"
-    r"E\(0\+\)\s*=\s*(-?\d+(?:\.\d+)?)",
+    r"Z\s*=\s*(\d+)\s+A\s*=\s*(\d+)\b\s*([A-Za-z]{1,2})?.*?"
+    r"nbeta\s*=\s*(\d+)\s+Egs\s*=\s*(-?\d+(?:\.\d+)?)(?!\S).*?"
+    r"E\(0\+\)\s*=\s*(-?\d+(?:\.\d+)?)(?!\S)",
     _re.IGNORECASE,
 )
 
@@ -105,9 +105,10 @@ def read_ascii_file(fpath: str) -> dict:
 
     cur_n = None
     cur = None
+    unreadable = 0
 
-    with open(fpath, 'r', encoding='utf-8', errors='replace') as fp:
-        for raw in fp:
+    with _db.open_input(fpath) as fp:
+        for raw in _db.table_lines(fp):
             line = raw.rstrip("\n")
             stripped = line.strip()
             if not stripped:
@@ -129,19 +130,13 @@ def read_ascii_file(fpath: str) -> dict:
                 # Banner / column-header comment lines are skipped.
                 continue
 
-            if cur is None:
-                continue
-
-            tokens = stripped.split()
-            if len(tokens) < 5:
-                continue
             try:
-                beta20 = float(tokens[0])
-                beta22 = float(tokens[1])
-                beta30 = float(tokens[2])
-                dE = float(tokens[3])
-                Mu = float(tokens[4])
-            except (ValueError, IndexError):
+                beta20, beta22, beta30, dE, Mu = map(float, stripped.split())
+            except ValueError:
+                unreadable += 1
+                continue
+            if cur is None:
+                unreadable += 1
                 continue
 
             cur['beta20'].append(beta20)
@@ -150,6 +145,9 @@ def read_ascii_file(fpath: str) -> dict:
             cur['dE'].append(dE)
             cur['Mu'].append(Mu)
 
+    # Rows that the heading announces and the file does not hold
+    missing = sum(max(path['nbeta'] - len(path['dE']), 0) for path in d.values())
+    _db.warn_unreadable_rows(fpath, max(unreadable, missing))
     return d
 
 
@@ -158,7 +156,7 @@ class Entry(_db.NuclideDatabaseEntry):
     """An entry in an RMF fission-path database.
 
     Attributes:
-        n: Target nucleus
+        n: Fissioning nucleus
         Z: Charge number (trusted from the header)
         A: Mass number
         sym: Element symbol from the header
@@ -186,7 +184,7 @@ class Entry(_db.NuclideDatabaseEntry):
     Mu    : list = _field(default_factory=list)
 
     _field_info: _ClassVar[dict] = {
-        'n':      'Target nucleus',
+        'n':      'Fissioning nucleus',
         'Z':      'Charge number',
         'A':      'Mass number',
         'sym':    'Element symbol from the header',
@@ -213,6 +211,7 @@ class Database(_db.Database):
         if not _os.path.isdir(directory):
             _logger.warning(f"RMF fission-path directory not found: {directory}")
             return
+        _db.warn_missing_files(directory)
         for fn in sorted(_os.listdir(directory)):
             if fn.endswith('.dat'):
                 self.load(_os.path.join(directory, fn))

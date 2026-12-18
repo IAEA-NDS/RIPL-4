@@ -3,13 +3,20 @@
 
 This module provides access to excited-level deformation parameters (beta-2, beta-3)
 derived from experiments and nuclear data evaluations.
+
+The file often lists one level several times, once per source, with different
+values. For the 9.641 MeV octupole state of C-12 it gives 0.400000 from
+JENDL-3.2 and 0.831482 from Kibedi. ``get()`` returns the first row in the file,
+which is an accident of file order and not a recommendation. Use ``get_all()``
+to see every reported value with its source.
 """
 
 import os as _os
 from dataclasses import dataclass as _dataclass
 from typing import Dict, List, Optional, Tuple, ClassVar as _ClassVar
 
-from riplpy.db import Database
+from riplpy.collections import Nuclide
+from riplpy.db import Database, open_input as _open_input, table_lines as _table_lines, warn_unreadable_rows as _warn_unreadable_rows
 from . import config
 
 
@@ -72,11 +79,19 @@ class DeformationEntry:
                 f"J={spin_str}{par_str}, L={self.L}, beta={self.beta:.4f})")
 
 
+# Sources round the energy of one level differently. Values within this distance
+# are treated as the same level by get() and get_all().
+_LEVEL_TOLERANCE = 0.01  # MeV
+
+
 class DeformationDatabase(Database):
     """Database of excited-level deformation parameters.
 
     This database contains beta-2 and beta-3 deformation parameters for
     collective levels, derived from experiments and nuclear data evaluations.
+
+    ``data`` maps each (Z, A, Ex, L) to the first row in the file, and
+    ``fits`` maps it to every row. Lists, filters and exports cover every row.
     """
 
     entry = DeformationEntry
@@ -88,12 +103,56 @@ class DeformationDatabase(Database):
             data: Optional dictionary mapping (Z, A, Ex, L) -> DeformationEntry
         """
         super().__init__(data)
+        self.fits = {key: [entry] for key, entry in self.data.items()}
 
     def __repr__(self) -> str:
-        return f"<DeformationDatabase: {len(self.data)} entries>"
+        return f"<DeformationDatabase: {len(self.data)} entries, {len(self._rows())} source rows>"
+
+    @classmethod
+    def from_rows(cls, rows) -> "DeformationDatabase":
+        """Build a database from entries in file order, keeping all of them."""
+        result = cls()
+        for entry in rows:
+            key = (entry.Z, entry.A, entry.Ex, entry.L)
+            result.data.setdefault(key, entry)
+            result.fits.setdefault(key, []).append(entry)
+        return result
+
+    def get_fits(self, key: Tuple[int, int, float, int]) -> List[DeformationEntry]:
+        """Return every source row stored under an exact (Z, A, Ex, L) key."""
+        if key not in self.data:
+            from riplpy.exceptions import EntryNotFoundError
+            raise EntryNotFoundError(f"Deformation {key} not found in database")
+        return list(self.fits.get(key) or [self.data[key]])
+
+    def _rows(self) -> List[DeformationEntry]:
+        return [entry for key in self.data for entry in self.get_fits(key)]
+
+    def get_all(self, Z: int, A: int, Ex: float = None, L: int = None) -> List[DeformationEntry]:
+        """Return every reported value for a nucleus, one per source row.
+
+        Args:
+            Z: Atomic number
+            A: Mass number
+            Ex: Excitation energy [MeV]. Rows within 10 keV are returned, since
+                sources round the energy of one level differently. None (the
+                default) returns all levels.
+            L: Deformation order (2 or 3). None (the default) returns both.
+
+        Returns:
+            List of DeformationEntry objects in file order, empty when the file
+            has no matching row. Compare their ``reference`` fields before
+            choosing a value.
+        """
+        return [e for e in self._rows() if e.Z == Z and e.A == A
+                and (Ex is None or abs(e.Ex - Ex) < _LEVEL_TOLERANCE)
+                and (L is None or e.L == L)]
 
     def get(self, Z: int, A: int, Ex: float = 0.0, L: int = 2) -> DeformationEntry:
-        """Get a deformation entry.
+        """Get the first listed deformation for a level.
+
+        Other sources may report a different value for the same level. Use
+        :meth:`get_all` to see all of them.
 
         Args:
             Z: Atomic number
@@ -122,12 +181,16 @@ class DeformationDatabase(Database):
                     best_diff = diff
                     best_key = k
 
-        if best_key is not None and best_diff < 0.01:  # Within 10 keV
+        if best_key is not None and best_diff < _LEVEL_TOLERANCE:
             return self.data[best_key]
 
         from riplpy.exceptions import NucleusNotFoundError
+        levels = sorted({(e.Ex, e.L) for e in self.get_all(Z, A)})
+        listed = ', '.join(f'{energy:g} MeV (L={order})' for energy, order in levels[:10])
         raise NucleusNotFoundError(
-            f"Deformation not found for Z={Z}, A={A}, Ex={Ex}, L={L}"
+            f"No deformation for {Nuclide(Z=Z, A=A).element_symbol}-{A} at Ex={Ex} MeV with L={L}. "
+            + (f"Levels of this nuclide: {listed}{', ...' if len(levels) > 10 else ''}" if levels
+               else "The table has no level of this nuclide.")
         )
 
     def get_for_nucleus(self, Z: int, A: int) -> List[DeformationEntry]:
@@ -138,9 +201,10 @@ class DeformationDatabase(Database):
             A: Mass number
 
         Returns:
-            List of DeformationEntry objects for the nucleus
+            List of DeformationEntry objects for the nucleus, one per source
+            row, so a level can appear more than once
         """
-        return [v for k, v in self.data.items() if k[0] == Z and k[1] == A]
+        return self.get_all(Z, A)
 
     def get_ground_state(self, Z: int, A: int, L: int = 2) -> Optional[DeformationEntry]:
         """Get ground state deformation for a nucleus.
@@ -168,8 +232,7 @@ class DeformationDatabase(Database):
         Returns:
             New DeformationDatabase with filtered entries
         """
-        filtered = {k: v for k, v in self.data.items() if k[0] == Z}
-        return DeformationDatabase(filtered)
+        return self.from_rows(e for e in self._rows() if e.Z == Z)
 
     def filter_quadrupole(self) -> "DeformationDatabase":
         """Filter to quadrupole (L=2) deformations only.
@@ -177,8 +240,7 @@ class DeformationDatabase(Database):
         Returns:
             New DeformationDatabase with only L=2 entries
         """
-        filtered = {k: v for k, v in self.data.items() if k[3] == 2}
-        return DeformationDatabase(filtered)
+        return self.from_rows(e for e in self._rows() if e.L == 2)
 
     def filter_octupole(self) -> "DeformationDatabase":
         """Filter to octupole (L=3) deformations only.
@@ -186,14 +248,29 @@ class DeformationDatabase(Database):
         Returns:
             New DeformationDatabase with only L=3 entries
         """
-        filtered = {k: v for k, v in self.data.items() if k[3] == 3}
-        return DeformationDatabase(filtered)
+        return self.from_rows(e for e in self._rows() if e.L == 3)
+
+    def filter(self, predicate=None, **kwargs) -> "DeformationDatabase":
+        """As :meth:`Database.filter`, applied to every source row."""
+        if predicate is None:
+            self._check_filter_keywords(kwargs)
+            return self.from_rows(e for e in self._rows() if self._matches_filters(None, e, **kwargs))
+        return self.from_rows(e for e in self._rows() if predicate(e))
+
+    def filter_by_range(self, attr: str, min_val=None, max_val=None) -> "DeformationDatabase":
+        """As :meth:`Database.filter_by_range`, applied to every source row."""
+        return self.from_rows(
+            e for e in self._rows()
+            if getattr(e, attr, None) is not None
+            and (min_val is None or getattr(e, attr) >= min_val)
+            and (max_val is None or getattr(e, attr) <= max_val))
 
     def info(self) -> str:
         """Return detailed information about this database."""
         lines = ["Deformation Database"]
         lines.append("-" * 40)
         lines.append(f"Total entries: {len(self.data)}")
+        lines.append(f"Source rows: {len(self._rows())}")
 
         # Count by L
         l2_count = sum(1 for k in self.data.keys() if k[3] == 2)
@@ -265,7 +342,7 @@ def read_deformations(filepath: str) -> DeformationDatabase:
         filepath: Path to om-deformations.dat
 
     Returns:
-        DeformationDatabase with all entries
+        DeformationDatabase with every row of the file
 
     Raises:
         FileNotFoundError: If the file doesn't exist
@@ -273,18 +350,10 @@ def read_deformations(filepath: str) -> DeformationDatabase:
     if not _os.path.exists(filepath):
         raise FileNotFoundError(f"Deformations file not found: {filepath}")
 
-    data = {}
-    with open(filepath, 'r', encoding='utf-8', errors='replace') as fp:
-        for line in fp:
-            entry = _parse_deformation_line(line)
-            if entry is not None:
-                # Key: (Z, A, Ex, L)
-                key = (entry.Z, entry.A, entry.Ex, entry.L)
-                # Keep first entry if duplicate (some have multiple sources)
-                if key not in data:
-                    data[key] = entry
-
-    return DeformationDatabase(data)
+    with _open_input(filepath) as fp:
+        entries = [_parse_deformation_line(line) for line in _table_lines(fp) if not line.startswith('#')]
+    _warn_unreadable_rows(filepath, entries.count(None))
+    return DeformationDatabase.from_rows(entry for entry in entries if entry is not None)
 
 
 def load(directory: str = None, file_path: str = None) -> DeformationDatabase:
@@ -304,14 +373,14 @@ def load(directory: str = None, file_path: str = None) -> DeformationDatabase:
         return read_deformations(file_path)
 
     if directory:
-        path = _os.path.join(directory, config.get_data_file_path('deformations'))
+        path = _os.path.join(directory, config.get_data_file_path('deformations', directory))
         return read_deformations(path)
 
     # Try default RIPL path
     from riplpy import config as riplpy_config
     ripl_path = riplpy_config.get_path()
     if ripl_path:
-        path = _os.path.join(ripl_path, config.get_data_file_path('deformations'))
+        path = _os.path.join(ripl_path, config.get_data_file_path('deformations', ripl_path))
         return read_deformations(path)
 
     raise FileNotFoundError(

@@ -1,7 +1,9 @@
 
 # RIPLpy
 from riplpy.config import resolve_directory as _resolve_directory
+from riplpy.config import warns_if_missing as _warns_if_missing
 from riplpy.db import _DbAccessor
+from riplpy.exceptions import RiplFileNotFoundError as _RiplFileNotFoundError
 
 # Local
 from .core import *
@@ -18,6 +20,7 @@ db.add_alias('discrete', 'discrete_levels')
 
 # ========================
 
+@_warns_if_missing
 def load(directory: str = None) -> None:
     """Load the entire database of the Levels section of RIPL.
 
@@ -26,8 +29,7 @@ def load(directory: str = None) -> None:
                is used (set_path(), RIPL_LOCATION env var, ~/.riplpyrc, or an
                auto-detected location).
 
-       Once this method is called, the databases cannot be unloaded.
-       Warning: this method can take a long time to complete.
+       The level schemes of an element are read when they are first used.
     """
     directory = _resolve_directory(directory)
 
@@ -35,5 +37,8 @@ def load(directory: str = None) -> None:
     db.discrete_levels = discrete.load_all(directory)
 
     # The constant temperature fit database
-    db.constant_temperature = ct.load(directory)
+    try:
+        db.constant_temperature = ct.load(directory)
+    except _RiplFileNotFoundError:
+        db.constant_temperature = ct.Database()
 

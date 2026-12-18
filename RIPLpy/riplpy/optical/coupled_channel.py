@@ -135,10 +135,13 @@ class RigidSoftLevel:
         spin: Level spin
         parity: Level parity (+1 or -1)
         ko: K of the band (multiplied by 2)
-        nca: Flag for isobar-analogue states
+        nca: Flag for isobar-analog states
         numb: Ordinal number of the band
-        defv: Effective deformation
-        defr: Single-particle states overlapping
+        defv: Effective deformation, None when the source omits the column
+        defr: Single-particle states overlapping, None when the source omits
+            the column
+        ntu, nnb, nng, nno: Soft rotor quantum numbers as in
+            :class:`SoftRotorLevel` (imodel=5 only, zero for imodel=4)
     """
     ex: float = 0.0
     spin: float = 0.0
@@ -146,8 +149,8 @@ class RigidSoftLevel:
     ko: int = 0
     nca: int = 0
     numb: int = 0
-    defv: float = 0.0
-    defr: float = 0.0
+    defv: Optional[float] = None
+    defr: Optional[float] = None
     # For imodel=5, also include soft rotor quantum numbers
     ntu: int = 0
     nnb: int = 0
@@ -159,10 +162,14 @@ class RigidSoftLevel:
         'spin': 'Level spin',
         'parity': 'Level parity (+1 or -1)',
         'ko': 'K of the band (multiplied by 2)',
-        'nca': 'Flag for isobar-analogue states',
+        'nca': 'Flag for isobar-analog states',
         'numb': 'Ordinal number of the band',
         'defv': 'Effective deformation',
         'defr': 'Single-particle states overlapping',
+        'ntu': 'Phonon quantum number (imodel=5)',
+        'nnb': 'Beta phonon quantum number (imodel=5)',
+        'nng': 'Gamma phonon quantum number (imodel=5)',
+        'nno': 'Octupole phonon quantum number (imodel=5)',
     }
 
     def __repr__(self) -> str:
@@ -250,7 +257,7 @@ class CoupledChannelOMP:
         'flags': 'Model and physics flags',
         'components': 'List of 6 potential components',
         'coulomb': 'List of Coulomb parameter sets',
-        'isotopes': 'List of target isotope data',
+        'isotopes': 'Target isotope data for coupled-channel potentials only',
     }
 
     @property
@@ -461,13 +468,43 @@ def parse_soft_rotor_isotopes(lines_iter: Iterator[str]) -> List[SoftRotorIsotop
     return isotopes
 
 
+# Positions of the values after (ex, spin, parity) for each row length, in the
+# order ko, nca, numb, defv, defr, ntu, nnb, nng, nno. The published readme omits
+# the fourth integer of imodel=4. The RIPL-4 file carries it as a filler zero,
+# and OMIN30 in om-summary-2026/om_retrieve.f reads it. Potential 2420
+# leaves defv and defr out of the rows of some isotopes.
+_RIGID_SOFT_COLUMNS = {
+    8: (3, 4, 5, 6, 7, None, None, None, None),
+    9: (3, 4, 5, 7, 8, None, None, None, None),
+}
+_SOFT_DEFORMED_COLUMNS = {
+    10: (3, 4, 5, None, None, 6, 7, 8, 9),
+    12: (3, 4, 5, 6, 7, 8, 9, 10, 11),
+}
+
+
+def _parse_band_level(line: str, layouts: dict) -> RigidSoftLevel:
+    """Parse one imodel=4 or imodel=5 level, identifying columns by row length."""
+    values = read_floats_from_line(line)
+    columns = layouts.get(len(values))
+    if columns is None:
+        raise ValueError(f"Unrecognized level row with {len(values)} values: {line.strip()!r}")
+    ko, nca, numb, defv, defr, *soft = (None if i is None else values[i] for i in columns)
+    ntu, nnb, nng, nno = (int(value or 0) for value in soft)
+    return RigidSoftLevel(
+        ex=values[0], spin=values[1], parity=int(values[2]),
+        ko=int(ko), nca=int(nca), numb=int(numb), defv=defv, defr=defr,
+        ntu=ntu, nnb=nnb, nng=nng, nno=nno,
+    )
+
+
 def parse_rigid_soft_isotopes(lines_iter: Iterator[str]) -> List[RigidSoftIsotope]:
     """Parse isotope data for rigid-soft model (imodel=4).
 
     Format:
         nisotopes
         iz(n), ia(n), ncoll(n), lmax(n), idef(n), bandk(n), [def(j), j=2,idef,2]
-        exv(k), spinv(k), iparv(k), OPT_ko, OPT_nca, OPT_numb, defv, defr  [for k=1,ncoll]
+        exv(k), spinv(k), iparv(k), OPT_ko, OPT_nca, OPT_numb, 0, defv, defr  [for k=1,ncoll]
     """
     nisotopes_line = read_text_line(lines_iter)
     nisotopes = int(nisotopes_line.strip())
@@ -491,17 +528,7 @@ def parse_rigid_soft_isotopes(lines_iter: Iterator[str]) -> List[RigidSoftIsotop
         # Read rigid-soft levels
         levels = []
         for _ in range(ncoll):
-            level_values = read_floats_from_line(next(lines_iter))
-            level = RigidSoftLevel(
-                ex=level_values[0],
-                spin=level_values[1],
-                parity=int(level_values[2]),
-                ko=int(level_values[3]),
-                nca=int(level_values[4]),
-                numb=int(level_values[5]),
-                defv=level_values[6] if len(level_values) > 6 else 0.0,
-                defr=level_values[7] if len(level_values) > 7 else 0.0
-            )
+            level = _parse_band_level(next(lines_iter), _RIGID_SOFT_COLUMNS)
             levels.append(level)
 
         isotope = RigidSoftIsotope(
@@ -525,6 +552,7 @@ def parse_soft_deformed_isotopes(lines_iter: Iterator[str]) -> List[SoftDeformed
         exv, spinv, iparv, OPT_ko, OPT_nca, OPT_numb, defv, defr, SR_ntu, SR_nnb, SR_nng, SR_nno
 
     Note:
+        Some rows omit defv and defr, which are then None.
         Some entries in RIPL have truncated data (nisotopes > actual isotopes).
         This function handles such cases gracefully by returning partial data.
     """
@@ -566,21 +594,7 @@ def parse_soft_deformed_isotopes(lines_iter: Iterator[str]) -> List[SoftDeformed
             # Read extended levels
             levels = []
             for _ in range(ncoll):
-                level_values = read_floats_from_line(next(lines_iter))
-                level = RigidSoftLevel(
-                    ex=level_values[0],
-                    spin=level_values[1],
-                    parity=int(level_values[2]),
-                    ko=int(level_values[3]),
-                    nca=int(level_values[4]),
-                    numb=int(level_values[5]),
-                    defv=level_values[6] if len(level_values) > 6 else 0.0,
-                    defr=level_values[7] if len(level_values) > 7 else 0.0,
-                    ntu=int(level_values[8]) if len(level_values) > 8 else 0,
-                    nnb=int(level_values[9]) if len(level_values) > 9 else 0,
-                    nng=int(level_values[10]) if len(level_values) > 10 else 0,
-                    nno=int(level_values[11]) if len(level_values) > 11 else 0
-                )
+                level = _parse_band_level(next(lines_iter), _SOFT_DEFORMED_COLUMNS)
                 levels.append(level)
 
             isotope = SoftDeformedIsotope(

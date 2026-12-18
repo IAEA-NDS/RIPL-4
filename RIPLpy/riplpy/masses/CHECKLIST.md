@@ -56,7 +56,7 @@ All `DATA_FILES` mass entries in `riplpy/config.py` resolve correctly against
 the GitHub layout. Entries for `mass-frdm95.dat` and `mass-hfb14.dat` are kept
 so the full-release path continues to work.
 
-## Behaviour for missing files
+## Behavior for missing files
 
 `riplpy.masses.load_only_masses()` wraps each model load through
 `_safe_load()`. When a model is marked optional (`required=False`) and its

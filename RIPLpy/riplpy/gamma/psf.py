@@ -9,7 +9,7 @@ experimentally measured photon strength functions from a variety of techniques:
 * ``oslo/``         -- Oslo method
 * ``pg/``           -- Primary Gamma decay
 * ``photonuclear/`` -- Photonuclear (e.g. (gamma,X)) measurements
-* ``pp/``           -- Polarised Photon / Photon Scattering
+* ``pp/``           -- Polarized Photon / Photon Scattering
 * ``RM/``           -- Resonance Method
 * ``thc/``          -- Two-step gamma cascade / thermal capture
 
@@ -18,8 +18,9 @@ ASCII layout where leading ``#`` lines hold the metadata (``Z``, ``A``,
 authors, format, ``Col n`` labels) and the remaining lines hold a small table.
 The first column is always the photon energy ``E`` [MeV], and the strength
 column (typically ``f`` or ``f1`` or ``fE1`` in ``MeV^-3``) is identified by
-the ``Col`` annotations. We always store at least ``E`` and ``f``; full per-row
-data is exposed via ``rows``.
+the ``Col`` annotations. Files that give a lower limit, an upper limit or a
+strength in arbitrary units fill ``f_lower``, ``f_upper`` or ``f_relative``
+instead of ``f``. The full table is in ``rows``.
 
 This is a *partial* implementation: it loads the common ``# Col`` header layout
 which covers the vast majority of the database. Files that deviate from that
@@ -51,7 +52,7 @@ __all__ = ('local_data_dir', 'CATEGORIES', 'read_ascii_file', 'Database',
 
 local_data_dir = _os.path.join('gamma', 'PSFDatabase-v2024.1')
 
-# Recognised subdirectories
+# Recognized subdirectories
 CATEGORIES = ('arcdrc', 'nrf', 'oslo', 'pg', 'photonuclear', 'pp', 'RM', 'thc')
 
 _FNAME_RE = _re.compile(r"(\d{2,3})[_ ]+(\d{2,3})")
@@ -111,7 +112,7 @@ def read_ascii_file(fpath: str) -> dict:
     # PSF files carry free-text author/reference headers that occasionally
     # contain Latin-1 bytes (e.g. a non-breaking space \xa0). Decode
     # permissively so a stray byte cannot drop an entire dataset.
-    with open(fpath, 'r', encoding='utf-8', errors='replace') as fp:
+    with _db.open_input(fpath) as fp:
         raw_lines = fp.readlines()
 
     Z, A, col_labels = _parse_header(raw_lines)
@@ -125,32 +126,43 @@ def read_ascii_file(fpath: str) -> dict:
         raise ValueError(f"PSF: could not infer Z, A from {fpath!r}")
 
     rows = []
+    unreadable = 0
     for raw in raw_lines:
         line = raw.strip()
         if not line or line.startswith('#'):
             continue
         try:
-            row = [float(x) for x in line.split()]
+            rows.append([float(x) for x in line.split()])
         except ValueError:
-            continue
-        if row:
-            rows.append(row)
+            unreadable += 1
+    _db.warn_unreadable_rows(fpath, unreadable)
 
     # Identify the energy (first col) and strength column heuristically.
     E = [r[0] for r in rows] if rows else []
-    f = None
+    strength = {'f': None, 'f_lower': None, 'f_upper': None, 'f_relative': None}
     if rows:
-        # Try the second column first (most files report `E dE f df` or `E f df`).
-        # If the second column looks like a small bin-width (<1 typically), use
-        # column index 2 (f); otherwise use index 1.
-        idx_strength = 1
-        if len(rows[0]) >= 3 and abs(rows[0][1]) < 1.0:
-            idx_strength = 2
-        f = [r[idx_strength] if idx_strength < len(r) else None for r in rows]
+        # The files of the 2024 release label the second column as the bin width
+        # and give the strength in the third. Without labels, a small number in
+        # the second column is taken for a bin width.
+        if len(col_labels) > 1:
+            has_width = 'width' in col_labels[1].lower()
+        else:
+            has_width = len(rows[0]) >= 3 and abs(rows[0][1]) < 1.0
+        idx_strength = 2 if has_width and len(rows[0]) >= 3 else 1
+        label = col_labels[idx_strength].lower() if idx_strength < len(col_labels) else ''
+        if 'lower limit' in label:
+            field = 'f_lower'
+        elif 'upper limit' in label:
+            field = 'f_upper'
+        elif 'arbitrary' in label:
+            field = 'f_relative'
+        else:
+            field = 'f'
+        strength[field] = [r[idx_strength] if idx_strength < len(r) else None for r in rows]
 
     n = _c.Nuclide(Z=Z, A=A)
     pkt = {
-        'n': n, 'E': E, 'f': f, 'rows': rows,
+        'n': n, 'E': E, **strength, 'rows': rows,
         'columns': col_labels, 'source': _os.path.basename(_os.path.dirname(fpath)),
         'filename': _os.path.basename(fpath),
     }
@@ -161,9 +173,12 @@ class Entry(_db.PacketEntry):
     """An experimental photon strength function (PSF) dataset entry."""
 
     _field_info = {
-        'n': 'Target nucleus',
+        'n': 'Nuclide whose photon strength is tabulated',
         'E': 'Photon energy grid [MeV]',
-        'f': 'Photon strength function [MeV^-3]',
+        'f': 'Photon strength function [MeV^-3]; None if the file gives a limit or a relative strength',
+        'f_lower': 'Lower limit of the photon strength function [MeV^-3]',
+        'f_upper': 'Upper limit of the photon strength function [MeV^-3]',
+        'f_relative': 'Photon strength function in arbitrary units',
         'rows': 'Raw numeric data table (one list per data line)',
         'columns': 'Column labels parsed from the file header',
         'source': 'Experimental technique category (subdirectory name)',
@@ -210,7 +225,7 @@ class Database(_db.NuclideDatabase):
                 try:
                     self.load(fpath)
                 except Exception as exc:  # noqa: BLE001
-                    _logger.debug(f"Failed to parse PSF file {fpath}: {exc}")
+                    _db.warn_unreadable_file(fpath, exc)
 
     def load_all(self, directory: str) -> None:
         db_loc = _os.path.join(directory, self.local_data_dir)

@@ -13,22 +13,35 @@ does not match the layout earlier working copies used:
 
 Readers call the helpers here with every layout they accept, newest first,
 instead of hardcoding one. Both a pristine RIPL-4 checkout and a previously
-reorganised tree therefore work, and neither is privileged.
+reorganized tree therefore work, and neither is privileged.
 
 Archives are never unpacked in place: the RIPL-4 tree may be read-only, and
 writing into it would dirty a user's checkout. They are extracted once into a
-cache directory -- ``$RIPLPY_CACHE``, else ``~/.cache/riplpy`` -- and reused
-while the archive's size and mtime are unchanged.
+cache directory -- ``$RIPLPY_CACHE``, else ``~/.cache/riplpy``. Each entry is
+named after the SHA-256 checksum of its archive, so installations with
+different contents never share an entry and a changed archive gets a new one.
+Entries are published by renaming a finished directory, so an interrupted or
+concurrent extraction is never visible to a reader. Each folder of an entry has a
+list of checksums, so that later damage to an unpacked table is noticed. Old entries are not
+deleted; remove the cache directory to reclaim the space.
 """
+
+# Checksums
+from functools import lru_cache as _lru_cache
+import hashlib as _hashlib
 
 # OS
 import os as _os
+import tempfile as _tempfile
 
 # Logging
 import logging as _logging
 
 # Zip archives
 import zipfile as _zipfile
+
+# RIPLpy
+from riplpy import integrity as _integrity
 
 # ========================
 
@@ -72,55 +85,82 @@ def _is_safe_member(name: str) -> bool:
     return '..' not in parts
 
 
-def _extract_archive(archive: str, dest_parent: str, expect: str) -> str | None:
-    """Unpack ``archive`` into ``dest_parent`` and return the payload directory.
+def _signature(path: str) -> tuple:
+    """Identify one state of a file on disk, to notice a change without hashing."""
+    stat = _os.stat(path)
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
-    The extraction is cached: a stamp file records the archive's size and mtime,
-    and the archive is only unpacked again when those change.
+
+@_lru_cache(maxsize=32)
+def _archive_digest(path: str, signature: tuple) -> str:
+    """Return the SHA-256 checksum of an archive, hashing it once per state."""
+    checksum = _hashlib.sha256()
+    with open(path, 'rb') as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b''):
+            checksum.update(chunk)
+    return checksum.hexdigest()
+
+
+def _payload(entry: str, expect: str) -> str:
+    """Return the archive's top-level folder, or the entry when it has none."""
+    folder = _os.path.join(entry, expect)
+    return folder if _os.path.isdir(folder) else entry
+
+
+def _write_checksums(top: str) -> None:
+    """List the checksums of the files in each folder below ``top``."""
+    for folder, _, names in _os.walk(top):
+        lines = []
+        for name in sorted(names):
+            with open(_os.path.join(folder, name), 'rb') as fh:
+                lines.append(f'{_hashlib.sha256(fh.read()).hexdigest()}  {name}\n')
+        if lines:
+            with open(_os.path.join(folder, _integrity.FOLDER_LIST), 'w', encoding='utf-8', newline='\n') as fh:
+                fh.writelines(lines)
+
+
+def _extract_archive(archive: str, dest_parent: str, expect: str) -> str | None:
+    """Unpack ``archive`` beneath ``dest_parent`` and return the payload directory.
+
+    The cache entry is ``<expect>-<sha256 of the archive>-v2``. An existing entry
+    is complete and belongs to this exact archive, so it is returned as is.
     """
     try:
-        stat = _os.stat(archive)
-    except OSError:
-        return None
+        signature = _signature(archive)
+        digest = _archive_digest(archive, signature)
+        status, message = _integrity.check(archive, digest=digest)
+        if status == 'changed':
+            _integrity.warn(message)
+        entry = _os.path.join(dest_parent, f'{expect}-{digest}-v2')
+        if _os.path.isdir(entry):
+            return _payload(entry, expect)
 
-    stamp_id = f"{stat.st_size}-{int(stat.st_mtime)}"
-    dest = _os.path.join(dest_parent, expect)
-    stamp = _os.path.join(dest_parent, f".{expect}.stamp")
-
-    if _os.path.isdir(dest) and _os.path.isfile(stamp):
-        try:
-            with open(stamp, 'r', encoding='utf-8') as fh:
-                if fh.read().strip() == stamp_id:
-                    return dest
-        except OSError:
-            pass
-
-    _logger.info(f"Unpacking {archive} into {dest_parent} (first use; cached thereafter)")
-    try:
+        _logger.info(f"Unpacking {archive} into {entry} (first use; cached thereafter)")
         _os.makedirs(dest_parent, exist_ok=True)
-        with _zipfile.ZipFile(archive) as zf:
-            members = [n for n in zf.namelist() if _is_safe_member(n)]
-            skipped = len(zf.namelist()) - len(members)
-            if skipped:
-                _logger.warning(f"{archive}: skipped {skipped} unsafe archive member(s)")
-            zf.extractall(dest_parent, members=members)
+        with _tempfile.TemporaryDirectory(prefix=f'.{expect}-', dir=dest_parent) as staging:
+            staged = _os.path.join(staging, 'entry')
+            _os.mkdir(staged)
+            with _zipfile.ZipFile(archive) as zf:
+                members = [n for n in zf.namelist() if _is_safe_member(n)]
+                skipped = len(zf.namelist()) - len(members)
+                if skipped:
+                    _logger.warning(f"{archive}: skipped {skipped} unsafe archive member(s)")
+                zf.extractall(staged, members=members)
+            _write_checksums(staged)
+            if _signature(archive) != signature:
+                raise OSError('the archive changed while it was being unpacked')
+            if not _os.listdir(staged):
+                return None
+            try:
+                _os.rename(staged, entry)
+            except OSError:
+                # Another process published the same entry first.
+                if not _os.path.isdir(entry):
+                    raise
+        return _payload(entry, expect)
     except (OSError, _zipfile.BadZipFile) as exc:
         _logger.warning(f"Could not unpack {archive}: {exc}")
         return None
-
-    if not _os.path.isdir(dest):
-        # Archive did not contain the expected top-level folder; fall back to
-        # the extraction root when it holds the payload directly.
-        _logger.debug(f"{archive}: no top-level '{expect}/' directory after extraction")
-        return dest_parent if _os.listdir(dest_parent) else None
-
-    try:
-        with open(stamp, 'w', encoding='utf-8') as fh:
-            fh.write(stamp_id)
-    except OSError:
-        pass
-
-    return dest
 
 
 def resolve_data_dir(root: str, *rel_candidates: str) -> str | None:

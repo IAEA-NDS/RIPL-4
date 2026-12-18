@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Parser for optical model references (om-references.txt).
+"""Parser for the optical model reference list (om-summary-2026/references).
 
 This module provides access to the bibliographic references for the
 optical model potentials in the RIPL library.
@@ -10,7 +10,7 @@ import re
 from dataclasses import dataclass as _dataclass
 from typing import Dict, Optional, ClassVar as _ClassVar
 
-from riplpy.db import Database
+from riplpy.db import Database, open_input as _open_input, warn_cut_text as _warn_cut_text
 from . import config
 
 
@@ -183,6 +183,11 @@ class ReferenceDatabase(Database):
         return "\n".join(lines)
 
 
+# Width of a printed line and indent of a continuation line.
+_LINE_WIDTH = 72
+_INDENT = 6
+
+
 def read_references(filepath: str) -> ReferenceDatabase:
     """Read the optical model references file.
 
@@ -190,7 +195,7 @@ def read_references(filepath: str) -> ReferenceDatabase:
     Citations may span multiple lines (continuation lines are indented).
 
     Args:
-        filepath: Path to om-references.txt
+        filepath: Path to the reference list
 
     Returns:
         ReferenceDatabase with all references
@@ -205,20 +210,23 @@ def read_references(filepath: str) -> ReferenceDatabase:
     current_ref_num = None
     current_citation = []
 
-    with open(filepath, 'r', encoding='utf-8', errors='replace') as fp:
-        for line in fp:
-            line = line.replace('\r', '').rstrip()
+    with _open_input(filepath) as fp:
+        lines = fp.readlines()
+        _warn_cut_text(filepath, lines)
+        for line in lines:
+            line = line.replace('\r', '').rstrip().ljust(_LINE_WIDTH)
 
             # Skip header lines
             if 'REFERENCES' in line or not line.strip():
                 continue
 
-            # Check if this is a new reference (starts with number)
-            match = re.match(r'^\s*(\d+)\.\s+(.*)$', line)
+            # A new reference starts with its number. A number further right is
+            # part of the previous citation.
+            match = re.match(r'^ {0,5}(\d+)\.\s+(.*)$', line)
             if match:
                 # Save previous reference
                 if current_ref_num is not None:
-                    citation = ' '.join(current_citation).strip()
+                    citation = ''.join(current_citation).strip()
                     data[current_ref_num] = Reference(
                         ref_num=current_ref_num,
                         citation=citation
@@ -228,12 +236,13 @@ def read_references(filepath: str) -> ReferenceDatabase:
                 current_ref_num = int(match.group(1))
                 current_citation = [match.group(2)]
             elif current_ref_num is not None and line.strip():
-                # Continuation line
-                current_citation.append(line.strip())
+                # The list is wrapped at a fixed width, often inside a word, so
+                # the only spaces between two lines are the printed ones.
+                current_citation.append(line[_INDENT:])
 
     # Save last reference
     if current_ref_num is not None:
-        citation = ' '.join(current_citation).strip()
+        citation = ''.join(current_citation).strip()
         data[current_ref_num] = Reference(
             ref_num=current_ref_num,
             citation=citation
@@ -259,14 +268,14 @@ def load(directory: str = None, file_path: str = None) -> ReferenceDatabase:
         return read_references(file_path)
 
     if directory:
-        path = _os.path.join(directory, config.get_data_file_path('references'))
+        path = _os.path.join(directory, config.get_data_file_path('references', directory))
         return read_references(path)
 
     # Try default RIPL path
     from riplpy import config as riplpy_config
     ripl_path = riplpy_config.get_path()
     if ripl_path:
-        path = _os.path.join(ripl_path, config.get_data_file_path('references'))
+        path = _os.path.join(ripl_path, config.get_data_file_path('references', ripl_path))
         return read_references(path)
 
     raise FileNotFoundError(

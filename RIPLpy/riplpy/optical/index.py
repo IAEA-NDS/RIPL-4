@@ -1,11 +1,17 @@
 # -*- coding: utf-8 -*-
-"""Parser for the optical model index file (om-index.txt).
+"""Parser for the optical model index file (omp-index.txt).
 
 The index file provides a summary of all optical model potentials in the library,
 including metadata about projectile type, model type, validity ranges, and references.
+
+RIPL-4 ships two index files that number their references differently. The default
+is ``optical/om-summary-2026/omp-index.txt``, whose numbers refer to the
+``references`` file beside it. ``optical/om-data/om-index.txt`` is read only when
+that pair is absent, and its numbers do not refer to ``om-references.txt``.
 """
 
 import os as _os
+import re
 from dataclasses import dataclass as _dataclass, field as _field
 from typing import List, Dict, Optional, ClassVar as _ClassVar
 
@@ -60,7 +66,7 @@ class IndexEntry:
         'A_max': 'Maximum target mass number',
         'E_min': 'Minimum valid energy [MeV]',
         'E_max': 'Maximum valid energy [MeV]',
-        'ref_num': 'Reference number',
+        'ref_num': 'Reference number in the list published with this index',
         'first_author': 'First author name',
     }
 
@@ -238,6 +244,28 @@ class OMPIndex(_db.Database):
                 results.append(entry)
         return results
 
+    def unmatched_references(self, references) -> List[int]:
+        """List potentials whose reference number leads to another author's paper.
+
+        Args:
+            references: ReferenceDatabase to check against this index
+
+        Returns:
+            Library numbers of entries whose first author does not appear in
+            the citation carrying their reference number. An empty list means
+            that the index and the reference list belong together.
+        """
+        def letters(text):
+            return ''.join(filter(str.isalpha, text.lower()))
+
+        unmatched = []
+        for iref, entry in self.data.items():
+            surname = letters(re.split(r'[.\s]', entry.first_author.strip(' .'))[-1])
+            reference = references.data.get(entry.ref_num)
+            if reference is None or surname not in letters(reference.citation):
+                unmatched.append(iref)
+        return unmatched
+
     def list_projectiles(self) -> List[str]:
         """Get list of unique projectile types.
 
@@ -292,13 +320,11 @@ def _parse_index_line(line: str) -> Optional[IndexEntry]:
     """Parse a single line from the index file.
 
     Args:
-        line: A line from om-index.txt
+        line: A line from the index file
 
     Returns:
         IndexEntry if line contains valid data, None otherwise
     """
-    import re
-
     # Remove DOS line endings
     line = line.replace('\r', '')
 
@@ -365,7 +391,7 @@ def read_index(filepath: str) -> OMPIndex:
     """Read the optical model index file.
 
     Args:
-        filepath: Path to om-index.txt
+        filepath: Path to omp-index.txt or om-index.txt
 
     Returns:
         OMPIndex database with all entries
@@ -377,11 +403,15 @@ def read_index(filepath: str) -> OMPIndex:
         raise FileNotFoundError(f"Index file not found: {filepath}")
 
     data = {}
-    with open(filepath, 'r', encoding='utf-8', errors='replace') as fp:
-        for line in fp:
+    unreadable = 0
+    with _db.open_input(filepath) as fp:
+        for line in _db.table_lines(fp):
             entry = _parse_index_line(line)
             if entry is not None:
                 data[entry.iref] = entry
+            elif not line.strip().startswith(('Lib', 'No.')):
+                unreadable += 1
+    _db.warn_unreadable_rows(filepath, unreadable)
 
     return OMPIndex(data)
 
@@ -403,14 +433,14 @@ def load(directory: str = None, file_path: str = None) -> OMPIndex:
         return read_index(file_path)
 
     if directory:
-        path = _os.path.join(directory, config.get_data_file_path('index'))
+        path = _os.path.join(directory, config.get_data_file_path('index', directory))
         return read_index(path)
 
     # Try default RIPL path
     from riplpy import config as riplpy_config
     ripl_path = riplpy_config.get_path()
     if ripl_path:
-        path = _os.path.join(ripl_path, config.get_data_file_path('index'))
+        path = _os.path.join(ripl_path, config.get_data_file_path('index', ripl_path))
         return read_index(path)
 
     raise FileNotFoundError("Cannot locate OMP index file. Please provide directory or file_path.")

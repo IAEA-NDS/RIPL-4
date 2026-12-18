@@ -14,25 +14,25 @@ from riplpy import config as _riplpy_config
 # =============================================================================
 
 # Main data directory
-DATA_DIR = _os.path.join('optical', 'om-data')
+DATA_DIR = _riplpy_config.DATA_FILES['om_deformations'].rsplit(_os.sep, 1)[0]
 
 # Data files
 FILE_PATHS = {
-    'parameters': _os.path.join(DATA_DIR, 'om-parameter-u.dat'),
-    'index': _os.path.join(DATA_DIR, 'om-index.txt'),
-    'index_by_z': _os.path.join(DATA_DIR, 'om-index-by-Z.txt'),
-    'references': _os.path.join(DATA_DIR, 'om-references.txt'),
-    'deformations': _os.path.join(DATA_DIR, 'om-deformations.dat'),
-    'mod_potentials': _os.path.join(DATA_DIR, 'mod-potentials'),
-    'rop2013': _os.path.join(DATA_DIR, 'ROP2013za.dat'),
-    'atomki': _os.path.join('optical', 'atomki'),
+    'parameters': _riplpy_config.DATA_FILES['om_parameter_u'],
+    'index': _riplpy_config.DATA_FILES['om_index'],
+    'index_by_z': _riplpy_config.DATA_FILES['om_index_by_z'],
+    'references': _riplpy_config.DATA_FILES['om_references'],
+    'deformations': _riplpy_config.DATA_FILES['om_deformations'],
+    'mod_potentials': _riplpy_config.DATA_FILES['om_mod_potentials_dir'],
+    'rop2013': _riplpy_config.DATA_FILES['om_rop2013'],
+    'atomki': _riplpy_config.DATA_FILES['om_atomki_dir'],
 }
 
 # Entry separator in the main parameter file
 ENTRY_SEPARATOR = '+' * 80
 
 
-def get_data_file_path(key: str) -> str:
+def get_data_file_path(key: str, directory: str = None) -> str:
     """Get the relative path to a data file.
 
     Args:
@@ -46,6 +46,25 @@ def get_data_file_path(key: str) -> str:
     """
     if key not in FILE_PATHS:
         raise KeyError(f"Unknown file key '{key}'. Available: {list(FILE_PATHS.keys())}")
+    if directory is not None:
+        central_keys = {
+            'parameters': 'om_parameter_u',
+            'index': 'om_index',
+            'index_by_z': 'om_index_by_z',
+            'references': 'om_references',
+            'deformations': 'om_deformations',
+            'mod_potentials': 'om_mod_potentials_dir',
+            'rop2013': 'om_rop2013',
+            'atomki': 'om_atomki_dir',
+        }
+        central_key = central_keys[key]
+        if key in ('mod_potentials', 'atomki'):
+            path = _riplpy_config.resolve_data_dir(central_key, directory=directory)
+        else:
+            path = _riplpy_config.resolve_data_file_path(
+                central_key, directory=directory
+            )
+        return _os.path.relpath(path, directory)
     return FILE_PATHS[key]
 
 

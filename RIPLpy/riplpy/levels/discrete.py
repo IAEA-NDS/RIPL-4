@@ -3,11 +3,13 @@
 
 # OS
 import os as _os
+import warnings as _warnings
 
 # Collections
 from collections import defaultdict as _defaultdict
 from dataclasses import dataclass as _dataclass
 from dataclasses import field as _field
+from dataclasses import replace as _replace
 
 # Typing
 from typing import ClassVar as _ClassVar
@@ -17,7 +19,9 @@ import fortranformat as _ff
 
 # RIPLpy
 import riplpy.collections as _c
+import riplpy.config as _config
 import riplpy.db as _db
+from riplpy.exceptions import DamagedFileWarning
 from . import core as _core
 
 # ========================
@@ -33,8 +37,12 @@ local_data_dir = "levels"
 # ========================
 
 IDENT_FORTRAN_FORMAT = '(a5,6i5,2f12.6)'
-LEVEL_FORTRAN_FORMAT = '(i3,1x,f10.6,1x,f5.1,i3,1x,(1pe10.2),i3,1x,a1,1x,a4,1x,a18,i3,10(1x,a2,1x,0pf10.4,1x,a7),f10.6,1x,3(i2))'
-GAMMA_FORTRAN_FORMAT = '(39x,i4,1x,f10.3,3(1x,e10.3))'
+# RIPL-4 level records use E10.3 for the half-life field. E10.2 silently
+# rounded values such as 3.888E+08 to 3.89E+08 on write.
+LEVEL_FORTRAN_FORMAT = '(i3,1x,f10.6,1x,f5.1,i3,1x,(1pe10.3),i3,1x,a1,1x,a4,1x,a18,i3,10(1x,a2,1x,0pf10.6,1x,a7),f10.6,1x,3(i2))'
+# 1P keeps gamma probabilities in normalized scientific notation; without it
+# values near 1.0 such as 9.996E-01 round to 1.000E+00.
+GAMMA_FORTRAN_FORMAT = '(39x,i4,1x,f10.4,1p,3(1x,e10.3))'
 
 ident_reader = _ff.FortranRecordReader(IDENT_FORTRAN_FORMAT)
 level_reader = _ff.FortranRecordReader(LEVEL_FORTRAN_FORMAT)
@@ -48,52 +56,95 @@ gamma_writer = _ff.FortranRecordWriter(GAMMA_FORTRAN_FORMAT)
 
 def read_identification_record(substr: str) -> list:
     """Read the isotope's identification record. """
-    return ident_reader.read(substr)
+    return _db.read_fortran_record(ident_reader, substr)
 
 
 def read_level_record(substr: str) -> list:
     """Read a level record of the particular isotope. """
-    return level_reader.read(substr)
+    record = _db.read_fortran_record(level_reader, substr)
+    # The percentage descriptor is F10.6 in the distributed data. The writer
+    # can use exponent notation when a tiny percentage cannot fit in that
+    # decimal representation, so parse each raw field with Python's numeric
+    # parser instead of Fortran's implied-decimal F input rules.
+    if record and record[9] is not None:
+        for mode_index in range(int(record[9])):
+            start = 70 + 22 * mode_index
+            raw = substr[start:start + 10].strip()
+            record[11 + 3 * mode_index] = float(raw) if raw else None
+    return record
+
+
+def _format_decay_percentage(value: float) -> str:
+    """Format a decay percentage losslessly in its ten-character field."""
+    value = float(value)
+
+    # Prefer fixed notation when it round-trips, retaining as many decimal
+    # places as the field permits. Very small RIPL branches need exponent
+    # notation because even nine fractional digits would round them to zero.
+    fixed = []
+    for decimals in range(10):
+        candidate = f'{value:.{decimals}f}'
+        if len(candidate) <= 10 and float(candidate) == value:
+            fixed.append(candidate)
+    if fixed:
+        return max(fixed, key=len).rjust(10)
+
+    for precision in range(1, 8):
+        candidate = f'{value:.{precision - 1}E}'
+        if len(candidate) <= 10 and float(candidate) == value:
+            return candidate.rjust(10)
+
+    raise ValueError(f'Decay percentage {value!r} cannot be represented in its RIPL field')
 
 
 def read_ascii_file(fpath: str) -> dict:
     """Read data into the database object from a single ASCII file. """
     # Placeholder for data
     d = {}
+    nucleus = header = level = None
+    levels, gammas = [], _defaultdict(list)
+    incomplete = []
+
+    def finish():
+        """Keep the scheme read last if it has every level and gamma that the file announces."""
+        if (header and len(levels) == int(header[3]) and sum(map(len, gammas.values())) == int(header[4])
+                and all(len(gammas.get(int(level[0]), ())) == int(level[5]) for level in levels)):
+            d[nucleus] = (header, levels, gammas, header[5:9])
+        elif nucleus:
+            incomplete.append(nucleus.strip())
 
     # RIPL discrete level files have no headers
-    with open(fpath, 'r', encoding='utf-8', errors='replace') as fp:    
-        # Begin reading data directly from the first line
-        for line in fp.readlines():
-            # Parse the given line
+    with _db.open_input(fpath) as fp:
+        # A row that cannot be read is missing from the scheme, so finish() leaves the nuclide out.
+        for line in _db.table_lines(fp):
             try:
-                header     = ident_reader.read(line)
-                nucleus    = header[0]
-                num_levels = int(header[3])
-                num1       = header[5]
-                num2       = header[6]
-                num3       = header[7]
-                num4       = header[8]
-                extras     = [num1, num2, num3, num4]
-                levels     = []
-                gammas     = _defaultdict(list)
-            except ValueError:
-                if "                                      " in line[0:40]:
-                    # Find appropriate level to attach to
-                    lvl = int(level[0])
-                    # Parse data
-                    gamma = gamma_reader.read(line)
-                    #print(nucleus, lvl, gamma)
-                    gammas[lvl].append(gamma)
-                else:
-                    # Parse data
-                    level = level_reader.read(line)
+                if line[:39].isspace():
+                    # A gamma transition of the last level read
+                    gammas[int(level[0])].append(_db.read_fortran_record(gamma_reader, line))
+                elif '.' in line[5:10]:
+                    # The energy of a level, where a header has the mass number
+                    nucleus = nucleus or 'The first nuclide'
+                    level = read_level_record(line)
+                    if None in (*level[:4], level[5], level[9]):
+                        raise ValueError('Only the half-life of a level may be blank')
                     levels.append(level)
-            # Check if we save data to the dictionary
-            if len(levels) == num_levels:
-                d[nucleus] = (header, levels, gammas, extras)
+                else:
+                    finish()
+                    nucleus, header, level = line[:5], None, None
+                    levels, gammas = [], _defaultdict(list)
+                    record = _db.read_fortran_record(ident_reader, line)
+                    n = _c.Nuclide.from_string(record[0])
+                    if (n.A, n.Z) == (record[1], record[2]) and None not in record[3:5]:
+                        header = record
+            except (ValueError, TypeError):
+                continue
+    finish()
 
-        return d
+    if incomplete:
+        _db.note_left_out(fpath)
+        _warnings.warn(f"{', '.join(incomplete)} left out: {fpath} lacks some of the announced levels or "
+                       "gamma transitions. Compare the file with the RIPL original.", DamagedFileWarning, stacklevel=2)
+    return d
 
 
 def parse_ascii_dict(data: dict) -> dict:
@@ -113,7 +164,9 @@ def parse_ascii_dict(data: dict) -> dict:
             e       = float(lvl[1])
             spin    = float(lvl[2])
             parity  = int(lvl[3])
-            t12     = float(lvl[4])
+            # Half-life is optional in the RIPL table; preserve blank fields
+            # as None instead of coercing or rejecting them.
+            t12     = None if lvl[4] is None else float(lvl[4])
             ng      = int(lvl[5])
             jflag   = lvl[6].strip()
             unc     = lvl[7].strip()
@@ -122,10 +175,17 @@ def parse_ascii_dict(data: dict) -> dict:
             modes = []
             for m in range(n_modes):
                 dpm     = lvl[10+m*offset].strip()
-                percent = float(lvl[11+m*offset])
+                percent = lvl[11+m*offset]
                 mode    = lvl[12+m*offset].strip()
                 modes.append(_core.DecayMode(mode, dpm, percent))
-            recasted_levels.append(_core.DiscreteLevelInfo(e, spin, parity, t12, ng, jflag, unc, jpistr, modes))
+            shift, band, second_band, third_band = lvl[40:44]
+            additional_bands = (second_band, third_band)
+            if third_band is None:
+                additional_bands = () if second_band is None else (second_band,)
+            recasted_levels.append(_core.DiscreteLevelInfo(
+                e, spin, parity, t12, ng, jflag, unc, jpistr, modes,
+                shift, band, additional_bands,
+            ))
 
         # Recast the gammas into objects
         recasted_gammas = _defaultdict(list)
@@ -142,13 +202,16 @@ def parse_ascii_dict(data: dict) -> dict:
 def write_ascii_file(fpath: str, data: dict) -> None:
     """"Write the discrete level information to file. This method assumes parse_ascii_dict has been called on the dictionary. """
 
+    # Read everything first: fpath may be a source file that is not read yet.
+    data = dict(data)
+    _db.check_element_file(fpath, data)
     # Note: there is no file header
-    with open(fpath, 'w', encoding='utf-8') as fp:
+    with _db.open_output(fpath) as fp:
 
         for nucleus, entry in data.items():
             # Extract header information from LevelEntry
             num_levels = entry.num_levels
-            num_gammas = entry.total_number_gammas  # Total gammas in all levels
+            num_gammas = sum(len(entry.gammas.get(i + 1, ())) for i in range(num_levels))
 
             # Construct the header record for this nucleus
             header_record = [
@@ -160,19 +223,19 @@ def write_ascii_file(fpath: str, data: dict) -> None:
                 entry.extras[0], entry.extras[1], # Nmax, Nc (completeness limits)
                 entry.extras[2], entry.extras[3]  # Sn, Sp separation energies [MeV]
             ]
-            fp.write(ident_writer.write(header_record) + '\n')
+            fp.write(_db.write_fortran_record(ident_writer, header_record) + '\n')
 
             # Write each nuclear level
             for i,level in enumerate(entry.levels):
-                glist = list(entry.gammas.keys())
                 level_id = i + 1
+                transitions = entry.gammas.get(level_id, ())
                 level_data = [
                     level_id,                 # Level index
                     level.energy,             # Energy of the level
                     level.spin,               # Spin value
                     level.parity,             # Parity
                     level.halflife,           # Half-life
-                    level.num_gammas,         # Number of gamma transitions
+                    len(transitions),        # Number of gamma transitions
                     level.jflag,              # J-flag
                     level.unc,                # Uncertainty flag
                     level.jpistr,             # Spin-parity string
@@ -182,25 +245,38 @@ def write_ascii_file(fpath: str, data: dict) -> None:
                 # Append decay modes
                 for dm in level.decay_modes:
                     level_data.extend([
-                        dm.mode,    # Decay parent mode
+                        dm.flag,    # Percentage modifier flag
                         dm.percent, # Decay probability percentage
-                        dm.flag     # Decay mode description
+                        dm.mode,    # Decay mode description
                     ])
 
-                # Write level record to file
-                fp.write(level_writer.write(level_data) + '\n')
+                level_data.extend([None] * (3 * (10 - level.number_decay_modes)))
+                level_data.extend([level.shift, level.band, *level.additional_bands])
 
-                if len(entry.gammas) > 0 and level_id in glist:
-                    for gamma in entry.gammas[level_id]:
-                        gamma_data = [
-                            gamma.to_level_number,  # Gamma transition index
-                            gamma.energy,          # Gamma energy
-                            gamma.prob_g,          # Photon probability
-                            gamma.prob_em,         # Probability of the electromagnetic transition (photon, conversion electron, pair creation)
-                            gamma.cc               # Internal conversion coefficient of the transition
-                        ]
-                    
-                        fp.write(gamma_writer.write(gamma_data) + '\n')
+                # Write level record to file
+                level_line = _db.write_fortran_record(level_writer, level_data)
+                # Branch percentages are stored in ten-character fields. Use
+                # fixed notation where possible and exponent notation for tiny
+                # nonzero branches that cannot fit as decimals.
+                for mode_index, mode in enumerate(level.decay_modes):
+                    percentage = mode.percent
+                    if percentage is None:
+                        continue
+                    field = _format_decay_percentage(percentage)
+                    start = 70 + 22 * mode_index
+                    level_line = level_line[:start] + field + level_line[start + 10:]
+                fp.write(level_line + '\n')
+
+                for gamma in transitions:
+                    gamma_data = [
+                        gamma.to_level_number,
+                        gamma.energy,
+                        gamma.prob_g,
+                        gamma.prob_em,
+                        gamma.cc,
+                    ]
+                    fp.write(_db.write_fortran_record(gamma_writer, gamma_data) + '\n')
+
 
 @_dataclass
 class GammaEntry(_core.DiscreteNuclearLevel, _db.NuclideDatabaseEntry):
@@ -213,7 +289,7 @@ class GammaEntry(_core.DiscreteNuclearLevel, _db.NuclideDatabaseEntry):
         jflag: Spin assignment method flag
         unc: Uncertain energy flag
         jpistr: Original ENSDF spin-parity string
-        gammas: Dict of gamma transitions keyed by level index
+        gammas: Dict of gamma transitions keyed by one-based source level number
         decay_modes: List of decay modes
         shift: Uncertain energy offset (X value)
         band: Rotational band assignment
@@ -274,7 +350,7 @@ class LevelEntry(_db.NuclideDatabaseEntry):
     _field_info: _ClassVar[dict] = {
         'nucleus': 'Target nucleus',
         'levels': 'List of discrete levels (ordered by energy)',
-        'gammas': 'Dict of gamma transitions by level index',
+        'gammas': 'Dict of gamma transitions by one-based source level number',
         'extras': 'Additional ENSDF metadata',
     }
 
@@ -289,7 +365,7 @@ class LevelEntry(_db.NuclideDatabaseEntry):
 
     @property
     def total_number_gammas(self, ) -> int:
-        return len((self.gammas.keys()))
+        return sum(len(transitions) for transitions in self.gammas.values())
 
 
 class Database(_db.NuclideDatabase):
@@ -310,11 +386,10 @@ class Database(_db.NuclideDatabase):
             self.data[entry] = _data[entry]
 
     def load_all(self, directory: str) -> None:
-        """Read the entire database into memory from many individual ASCII files. """
-        # Loop over the element numbers
-        for Z in range(1, 119):
-            fpath = _os.path.join(directory, local_data_dir, f"z{Z:03d}.dat")
-            self.load(fpath)
+        """Make every element available. The file of an element is read when it is first used."""
+        directory = _config.resolve_directory(directory)
+        paths = [_os.path.join(directory, local_data_dir, f"z{Z:03d}.dat") for Z in range(1, 119)]
+        self._load_element_files([path for path in paths if _os.path.isfile(path)])
 
     def load_element(self, Z: int, directory: str) -> None:
         """Read the database entry for element with proton number (Z). """
@@ -346,25 +421,37 @@ class Database(_db.NuclideDatabase):
         return lst
 
     def insert_level(self, n: _c.Nuclide, new_level: _core.DiscreteLevelInfo) -> None:
-        """Insert a new level into the database for the provided nuclide. """
-        # Check if nucleus is already in the database
-        if n in self.data.keys():
-            # Nucleus is in the database
-            # Grab existing energies
-            energies = [x.energy for x in self.levels(n)]
-            # Check if the level is already in the database via the energy of the level
-            new_energy = new_level.energy
-            if new_level.energy in energies:
-                # Replace the existing level with the new level
-                i = energies.index(new_energy)
-                self.data[n].levels[i] = new_level
-            else:
-                # Find the nearest energy level and insert there
-                i = min(range(len(energies)), key=lambda x: abs(new_level.energy - energies[x]))
-                self.data[n].levels.insert(i, new_level)
-        else:
-            # We can easily add since the nucleus is not in the database
-            self.data[n] = LevelEntry(n, new_level, [])
+        """Insert a level in energy order, or replace the level at the same energy.
+
+        Gamma transitions and the two completeness limits in ``extras`` refer to
+        levels by one-based number. They are renumbered so that each keeps
+        pointing at the level it described before the insertion.
+        """
+        if n not in self.data:
+            self.data[n] = LevelEntry(n, [new_level], {}, [None] * 4)
+            return
+
+        entry = self.data[n]
+        if new_level.energy in entry.level_energies:
+            entry.levels[entry.level_energies.index(new_level.energy)] = new_level
+            return
+
+        position = next((i for i, energy in enumerate(entry.level_energies)
+                         if energy > new_level.energy), entry.num_levels)
+        entry.levels.insert(position, new_level)
+
+        def renumber(level_number):
+            if level_number is None or level_number <= position:
+                return level_number
+            return level_number + 1
+
+        entry.gammas = _defaultdict(list, {
+            renumber(source): [_replace(gamma, to_level_number=renumber(gamma.to_level_number))
+                               for gamma in gammas]
+            for source, gammas in entry.gammas.items()
+        })
+        # Nmax and Nc come first, followed by two separation energies.
+        entry.extras = [*map(renumber, entry.extras[:2]), *entry.extras[2:]]
 
 
 def load_all(directory: str) -> Database:

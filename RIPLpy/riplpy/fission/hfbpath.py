@@ -61,7 +61,7 @@ _logger = _logging.getLogger(__name__)
 __all__ = (
     'CONFIG_KEYS', 'parse_header', 'read_ascii_file',
     'Entry', 'Database',
-    'load_element', 'load_bskg3', 'load_d1m', 'load',
+    'load_element', 'load_bskg3', 'load_d1m', 'load_hfb2007', 'load',
 )
 
 # ========================
@@ -110,8 +110,8 @@ def _parse_data_line(stripped: str, raw: str) -> tuple | None:
 
 # Header lines contain Z=, A=, nbeta and Egs; parse the numbers robustly.
 _HEADER_RE = _re.compile(
-    r"Z\s*=\s*(\d+).*?A\s*=\s*(\d+)\s*([A-Za-z]{1,2})?.*?"
-    r"nbeta\s*=\s*(\d+).*?Egs\s*=\s*(-?\d+(?:\.\d+)?)",
+    r"Z\s*=\s*(\d+)\s+A\s*=\s*(\d+)\b\s*([A-Za-z]{1,2})?.*?"
+    r"nbeta\s*=\s*(\d+)\s+Egs\s*=\s*(-?\d+(?:\.\d+)?)(?!\S)",
     _re.IGNORECASE,
 )
 
@@ -122,7 +122,7 @@ def parse_header(line: str) -> tuple | None:
     """Parse a fission-path title line.
 
     Returns ``(Z, A, sym, nbeta, Egs)`` or ``None`` if the line is not a
-    recognisable header (e.g. a banner or column-header comment).
+    recognizable header (e.g. a banner or column-header comment).
     """
     m = _HEADER_RE.search(line)
     if not m:
@@ -142,15 +142,20 @@ def read_ascii_file(fpath: str) -> dict:
     A=, nbeta and Egs) is followed by ``nbeta`` data lines. Comment lines
     starting with ``#`` that are not headers (banner rules, column labels)
     are skipped.
+
+    The first path is kept when a nuclide is repeated. This is the case for
+    Bk-243 in the BSkG3 files, where ``barriers-bskg3.dat`` agrees with the
+    first path and not with the second.
     """
     d = {}
 
     cur_n = None
     cur = None
     nbeta_expected = 0
+    unreadable = 0
 
-    with open(fpath, 'r', encoding='utf-8', errors='replace') as fp:
-        for raw in fp:
+    with _db.open_input(fpath) as fp:
+        for raw in _db.table_lines(fp):
             line = raw.rstrip("\n")
             stripped = line.strip()
             if not stripped:
@@ -168,18 +173,19 @@ def read_ascii_file(fpath: str) -> dict:
                     'dE': [], 'MI': [], 'idx': [],
                 }
                 nbeta_expected = nbeta
-                d[cur_n] = cur
+                d.setdefault(cur_n, cur)
                 continue
 
             # Skip comment / banner lines that are not headers.
             if stripped.startswith('#') or stripped.startswith('*'):
+                if 'nbeta' in stripped:
+                    # The rows under a damaged heading belong to an unknown nuclide.
+                    cur = None
                 continue
 
-            if cur is None:
-                continue
-
-            parsed = _parse_data_line(stripped, raw)
+            parsed = _parse_data_line(stripped, raw) if cur else None
             if parsed is None:
+                unreadable += 1
                 continue
             beta20, beta22, beta30, dE, MI, idx = parsed
 
@@ -195,6 +201,9 @@ def read_ascii_file(fpath: str) -> dict:
                 cur = None
                 cur_n = None
 
+    # Rows that the headings announce and the file does not hold
+    missing = sum(max(path['nbeta'] - len(path['dE']), 0) for path in d.values())
+    _db.warn_unreadable_rows(fpath, max(unreadable, missing))
     return d
 
 
@@ -203,7 +212,7 @@ class Entry(_db.NuclideDatabaseEntry):
     """An entry in an HFB fission-path database.
 
     Attributes:
-        n: Target nucleus
+        n: Fissioning nucleus
         Z: Charge number
         A: Mass number
         sym: Element symbol (from the title line, may be empty)
@@ -231,7 +240,7 @@ class Entry(_db.NuclideDatabaseEntry):
     idx   : list = _field(default_factory=list)
 
     _field_info: _ClassVar[dict] = {
-        'n':      'Target nucleus',
+        'n':      'Fissioning nucleus',
         'Z':      'Charge number',
         'A':      'Mass number',
         'sym':    'Element symbol from the title line',
@@ -258,6 +267,7 @@ class Database(_db.Database):
         if not _os.path.isdir(directory):
             _logger.warning(f"HFB fission-path directory not found: {directory}")
             return
+        _db.warn_missing_files(directory)
         for fn in sorted(_os.listdir(directory)):
             if fn.endswith('.dat') and fn.startswith('z'):
                 self.load(_os.path.join(directory, fn))
@@ -267,6 +277,79 @@ class Database(_db.Database):
         data = type(self).reader(fpath)
         for key, payload in data.items():
             self.data[key] = self.entry(**payload)
+
+
+def read_ripl3_hfb2007_file(fpath: str) -> dict:
+    """Read RIPL-3 ``fission/HFB2007/zXXX.tab`` deformation paths.
+
+    Each isotope starts with ``Z A N Egs`` followed by rows containing
+    ``beta20 beta22 beta30 E-Egs``. RIPL-3 does not provide the collective
+    inertia or point classification columns present in RIPL-4 paths.
+    """
+    parsed = {}
+    current = None
+    fields = None
+    unreadable = 0
+    with _db.open_input(fpath) as stream:
+        for line in _db.table_lines(stream):
+            tokens = line.split()
+            try:
+                z, a, n_neutron = map(int, tokens[:3])
+                egs = float(tokens[3])
+            except (ValueError, IndexError):
+                z = a = n_neutron = None
+            if z is not None:
+                if current is not None:
+                    parsed[current] = fields
+                current = _c.Nuclide(Z=z, A=a)
+                fields = {'n': current, 'Z': z, 'A': a, 'sym': current.element_symbol,
+                          'nbeta': 0, 'Egs': egs,
+                          'beta20': [], 'beta22': [], 'beta30': [], 'dE': [],
+                          'MI': [], 'idx': []}
+                continue
+            try:
+                beta20, beta22, beta30, de = map(float, tokens[:4])
+            except ValueError:
+                unreadable += any(token[:1].isdigit() for token in tokens) and not line.startswith('#')
+                continue
+            if current is None:
+                unreadable += 1
+                continue
+            fields['beta20'].append(beta20)
+            fields['beta22'].append(beta22)
+            fields['beta30'].append(beta30)
+            fields['dE'].append(de)
+            fields['MI'].append(None)
+            fields['idx'].append(None)
+            fields['nbeta'] += 1
+    if current is not None:
+        parsed[current] = fields
+    _db.warn_unreadable_rows(fpath, unreadable)
+    return parsed
+
+
+def load_hfb2007(directory: str = None, Z: int = None) -> Database:
+    """Load RIPL-3 HFB2007 fission paths (optionally for one element)."""
+    root = _config.resolve_data_dir('fission_hfb_paths', directory)
+    db = Database()
+    if Z is not None:
+        filenames = [f'z{Z:03d}.tab']
+    else:
+        try:
+            filenames = sorted(name for name in _os.listdir(root)
+                               if name.startswith('z') and name.endswith('.tab'))
+        except OSError:
+            filenames = []
+    if not filenames:
+        _logger.warning(f"RIPL-3 HFB2007 directory not found or empty: {root}")
+    for filename in filenames:
+        path = _os.path.join(root, filename)
+        if not _os.path.isfile(path):
+            _logger.warning(f"RIPL-3 HFB2007 file not found: {path}")
+            continue
+        for n, payload in read_ripl3_hfb2007_file(path).items():
+            db.data[n] = Entry(**payload)
+    return db
 
 
 # ========================
@@ -289,7 +372,7 @@ def load_element(Z: int, model: str, directory: str = None) -> "Database":
     db = Database()
     if _os.path.exists(fpath):
         db.load(fpath)
-    else:
+    elif not _db.warn_if_published_missing(fpath):
         _logger.warning(f"HFB fission-path file not found: {fpath}")
     return db
 

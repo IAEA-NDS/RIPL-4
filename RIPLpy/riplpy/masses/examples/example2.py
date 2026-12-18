@@ -18,7 +18,7 @@ if __name__ == '__main__':
     # At this point masses.db is not defined!
 
     # Load all of the databases
-    masses.load(RIPL_PATH)  # This may take some time!
+    masses.load(RIPL_PATH)
 
     # Print the FRDM2012 database (RIPL-4)
     print(masses.db.frdm2012.data)

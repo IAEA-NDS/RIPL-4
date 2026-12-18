@@ -34,7 +34,7 @@ LOCAL_FILE_PATH = _config.get_data_file_path(FILE_PATH_KEY)
 FILE_HEADER    = "#Constant Temperature fit results; RIPL III discrete level library; December 2021\n#  Z   A El         T        dT        U0       dU0NlevNmax  N0  Nc     Umax       Uc     Chi Fit Flag NoX  Xm  EX   sigma\n#               [MeV]     [MeV]     [MeV]     [MeV]                    [MeV]    [MeV]                         [MeV]\n#-------------------------------------------------------------------------------------------------------------------------\n"
 FORTRAN_FORMAT = '(2i4,1x,a2,4(1x,f9.5),4i4,1x,f8.5,1x,f8.5,(1x,e10.3),1x,A1,1x,A1,2i4,f7.4,1x,f6.3)'
 reader = _ff.FortranRecordReader(FORTRAN_FORMAT)
-writer = _ff.FortranRecordWriter(FORTRAN_FORMAT)
+writer = _ff.FortranRecordWriter(FORTRAN_FORMAT.replace('e10.3', '1p,e10.3,0p'))
 
 # ========================
 
@@ -42,17 +42,26 @@ def read_ascii_file(fpath: str) -> dict:
     """Read data from an ASCII file and return a dictionary. """
     # Placeholder dictionary
     d = {}
+    unreadable = 0
 
     # Read data from file
-    with open(fpath, 'r', encoding='utf-8', errors='replace') as fp:
-        for i, line in enumerate(fp.readlines()):
+    with _db.open_input(fpath) as fp:
+        for i, line in enumerate(_db.table_lines(fp)):
             # Skip the header line(s)
             if "#" in line[0]:
                 continue
-            data  = reader.read(line)
-            Z     = data[0]
-            A     = data[1]
-            n       = _c.Nuclide(Z=Z, A=A)
+            try:
+                data = _db.read_fortran_record(reader, line)
+                n = _c.Nuclide(Z=data[0], A=data[1])
+            except (ValueError, TypeError):
+                unreadable += 1
+                continue
+            # Zeros stand for values that were not determined: all four fit
+            # columns where there is no temperature, and the spin cutoff
+            # (the smallest one determined is 1.053).
+            if data[3:7] == [0.0] * 4:
+                data[3:7] = [None] * 4
+            data[19] = data[19] or None
             package = {'n': n,            # Nucleus
                        'T': data[3],      # Temperature T in the CT model
                        'dT': data[4],     # Uncertainty of T
@@ -73,7 +82,7 @@ def read_ascii_file(fpath: str) -> dict:
                        'sigma': data[19]  # Spin cut-off values extracted from the discrete level library
                       }
             d[n] = package
-
+    _db.warn_unreadable_rows(fpath, unreadable)
     return d
 
 
@@ -81,13 +90,15 @@ def write_ascii_file(fpath: str, data: dict) -> None:
     """Write ASCII file given a filename and a data dictionary. """
 
     # Write data to file
-    with open(fpath, 'w', encoding='utf-8') as fp:
+    with _db.open_output(fpath) as fp:
         # Write header line
         fp.write(FILE_HEADER)
         # Loop over data
         for n in data.keys():
-            line = data[n].as_tuple
-            fp.write(writer.write(line)+"\n")
+            line = list(data[n].as_tuple)
+            for i in (3, 4, 5, 6, 19):
+                line[i] = 0.0 if line[i] is None else line[i]
+            fp.write(_db.write_fortran_record(writer, line)+"\n")
 
 
 @_dataclass
@@ -99,7 +110,7 @@ class Entry(_db.NuclideDatabaseEntry):
 
     Attributes:
         n: Target nucleus (Nuclide object with Z, A, N properties)
-        T: Nuclear temperature [MeV]
+        T: Nuclear temperature [MeV]. None, like dT, U0 and dU0, if there is no fit
         dT: Uncertainty on T [MeV]
         U0: Back-shift energy [MeV]
         dU0: Uncertainty on U0 [MeV]
@@ -115,7 +126,7 @@ class Entry(_db.NuclideDatabaseEntry):
         NoX: Number of levels with +X notation
         Xm: First level with +X notation
         Ex: Energy of first +X level [MeV]
-        sigma: Spin cutoff parameter
+        sigma: Spin cutoff parameter. None if it was not determined
     """
 
     n    : _c.Nuclide = None
@@ -156,7 +167,7 @@ class Entry(_db.NuclideDatabaseEntry):
         'NoX': 'Number of levels with +X notation',
         'Xm': 'First level with +X notation',
         'Ex': 'Energy of first +X level [MeV]',
-        'sigma': 'Spin cutoff parameter',
+        'sigma': 'Spin cutoff parameter (None if not determined)',
     }
 
 

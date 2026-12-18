@@ -20,7 +20,7 @@ layout (``RIPL-4/github/fission/``).
 
 ## Legacy files removed from the RIPL-4 release
 
-| File | Reader module | Behaviour |
+| File | Reader module | Behavior |
 |------|----------------|-----------|
 | ``empirical-barriers.dat``        | ``riplpy.fission.empirical``       | Repointed to ``empirical-barriers-ripl4.dat`` |
 | ``empirical-barriers-new.dat``    | ``riplpy.fission.empirical_new``   | Repointed to ``empirical-barriers-ripl4.dat`` (alias) |
@@ -81,7 +81,7 @@ regardless of the flag.
 Per-Z files ``zXXX.dat``, each concatenating several isotopes. Title line
 parsed by regex (``Z=``, ``A=``, symbol, ``nbeta``, ``Egs``); ``#``/``*``
 banner and column-header comment lines skipped. ``nbeta`` data lines per
-Fortran ``(5f11.3,6x,i2)``; whitespace tokenisation with a **fixed-width
+Fortran ``(5f11.3,6x,i2)``; whitespace tokenization with a **fixed-width
 column fallback** for overflowed adjacent fields (e.g. d1m Np-236).
 
 - Functions: ``load_bskg3()``, ``load_d1m()``, ``load_element(Z, model)``,

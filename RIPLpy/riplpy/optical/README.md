@@ -4,13 +4,20 @@ Optical model potentials for nuclear reaction calculations.
 
 ## Overview
 
-The optical section provides access to the RIPL optical model potential (OMP) library, containing ~584 parameterizations for various projectile-target combinations. Optical potentials are essential for calculating elastic scattering, absorption cross sections, and transmission coefficients.
+The optical section provides access to the RIPL optical model potential (OMP) library, containing 587 parameterizations for various projectile-target combinations. Optical potentials are essential for calculating elastic scattering, absorption cross sections, and transmission coefficients.
 
 **Available Databases:**
-- **index** - Metadata for all potentials (581 entries)
-- **potentials** - Full OMP parameters (584 potentials)
-- **deformations** - Excited-level deformation parameters (1423 entries)
-- **references** - Bibliographic references (143 references)
+- **index** - Metadata for the potentials (587 entries)
+- **potentials** - Full OMP parameters (587 potentials)
+- **deformations** - Excited-level deformation parameters (1643 rows for 1423 levels)
+- **references** - Bibliographic references (147 references)
+
+All three come from `optical/om-summary-2026/`. The index identifies papers by
+their number in the reference list published with it, so the two are never taken
+from different folders. The older files in `optical/om-data/` are read only when
+the 2026 files are absent. There the index does not match the reference list,
+three potentials (2417, 5417 and 5420) are missing, and seven others differ.
+`optical.load()` warns when the files it reads do not match.
 
 **Supported Projectiles:**
 - Neutrons (n)
@@ -21,12 +28,12 @@ The optical section provides access to the RIPL optical model potential (OMP) li
 - Alphas (α)
 
 **Model Types:**
-- Spherical (imodel=0): ~461 potentials
-- Rigid Rotor (imodel=1): ~99 potentials
-- Vibrational (imodel=2): ~10 potentials
-- Soft Rotor (imodel=3): ~7 potentials
-- Rigid-Soft (imodel=4): ~5 potentials
-- Soft Deformed (imodel=5): ~2 potentials
+- Spherical (imodel=0): 461 potentials
+- Rigid Rotor (imodel=1): 99 potentials
+- Vibrational (imodel=2): 10 potentials
+- Soft Rotor (imodel=3): 7 potentials
+- Rigid-Soft (imodel=4): 7 potentials
+- Soft Deformed (imodel=5): 3 potentials
 
 ## Quick Start
 
@@ -37,7 +44,7 @@ import riplpy.optical as optical
 # Load optical database
 optical.load(riplpy.get_path())
 
-# Get a specific potential by reference number
+# Get a specific potential by its number (iref)
 pot = optical.db.potentials.get(2405)
 print(f"Potential iref=2405:")
 print(f"  Author: {pot.header.author}")
@@ -111,7 +118,7 @@ for iref, pot in list(rr_pots.data.items())[:1]:
     print(f"  Number of isotopes: {pot.n_isotopes}")
     for iso in pot.isotopes[:2]:
         print(f"  Isotope Z={iso.Z}, A={iso.A}:")
-        print(f"    Beta-2: {iso.beta2:.3f}")
+        print(f"    Deformations (beta2, beta4, ...): {iso.deformations}")
         print(f"    Levels: {len(iso.levels)}")
 ```
 
@@ -156,8 +163,7 @@ print(f"{real_vol.name} parameters:")
 for i, erange in enumerate(real_vol.energy_ranges):
     print(f"\n  Energy range {i}: E < {erange.epot} MeV")
 
-    # Radius coefficients (R = r0 * A^(1/3) + ...); .values is the full
-    # polynomial vector, .r0 is just the first (leading) term.
+    # Radius and diffuseness leading coefficients and strength coefficients.
     rco = erange.radius
     print(f"    r0 = {rco.r0:.4f} fm")
 
@@ -165,11 +171,7 @@ for i, erange in enumerate(real_vol.energy_ranges):
     aco = erange.diffuseness
     print(f"    a0 = {aco.a0:.4f} fm")
 
-    # Potential strength (V = V0 + V1*E + ...): V0 is the leading term.
-    pot_str = erange.strength
-    print(f"    V0 = {pot_str.V0:.2f} MeV")
-    if len(pot_str.values) > 1:
-        print(f"    V1 = {pot_str.values[1]:.4f} MeV/MeV")
+    print(f"    Strength coefficients: {erange.strength.values}")
 ```
 
 ### Deformation Parameters
@@ -180,7 +182,7 @@ import riplpy.optical as optical
 
 optical.load(riplpy.get_path())
 
-# Get deformation for Pu-239 first 2+ state
+# Get every tabulated deformation of Pu-239
 entries = optical.db.deformations.get_for_nucleus(94, 239)
 print(f"Pu-239 deformation entries: {len(entries)}")
 
@@ -190,6 +192,10 @@ for entry in entries[:5]:
     print(f"  Ex={entry.Ex:.4f} MeV, J={spin}{par}, L={entry.L}, beta={entry.beta:.4f}")
 ```
 
+A level can have several rows, one for each measurement. `get_all(Z, A, Ex, L)`
+and `get_for_nucleus(Z, A)` return all of them. `get(key)` returns the first
+row in the source file, which is not a recommended value.
+
 ### Bibliographic References
 
 ```python
@@ -198,7 +204,8 @@ import riplpy.optical as optical
 
 optical.load(riplpy.get_path())
 
-# Get reference for a potential
+# Get an entry of the reference list. Its number is not the iref of a potential,
+# whose own reference is in optical.db.potentials.get(iref).header.
 ref = optical.db.references.get(100)
 print(f"Reference 100:")
 print(f"  Citation: {ref.citation}")
@@ -226,6 +233,14 @@ db = optical.load_with_modifications(riplpy.get_path())
 print(f"Total potentials (with modifications): {len(db.data)}")
 ```
 
+Some of these files are older than the 2026 library. Applying them returns K of
+the W-183 ground-state band in potential 1481 from 1/2 to 0. Compare the two
+versions before using `load_with_modifications()`.
+
+Potential 4610 in the 2026 library has K = 1/2 for W-182 and K = 0 for W-183.
+The spins of the levels listed there, and potential 610, indicate the reverse.
+RIPLpy returns the values as printed.
+
 ### Database Statistics
 
 ```python
@@ -238,49 +253,26 @@ optical.load(riplpy.get_path())
 print(optical.db.potentials.info())
 ```
 
-### Calculate Potential at a Point
+### Interpret Potential Coefficients
 
-```python
-import riplpy
-import riplpy.optical as optical
-import math
+RIPLpy returns the tabulated coefficients. To evaluate a potential, apply the
+functional form specified by the RIPL flags and use the projectile energy and
+target nucleus. For example, reference 2405 uses the Koning form. Its first
+strength coefficient is 59.30 MeV and its second coefficient multiplies the
+target mass number. The real-volume depth for neutrons on Pb-208 at 14 MeV
+evaluates to about 43.35 MeV.
 
-optical.load(riplpy.get_path())
-
-def woods_saxon(r, V0, r0, a0, A):
-    """Calculate Woods-Saxon potential at radius r."""
-    R = r0 * A**(1.0/3.0)
-    return -V0 / (1.0 + math.exp((r - R) / a0))
-
-# Get Koning-Delaroche potential
-pot = optical.db.potentials.get(2405)
-
-# Real volume parameters (approximate, energy-dependent)
-A = 208  # Pb-208
-E = 14.0  # MeV
-
-# Get first energy range (simplified)
-real_vol = pot.components[0].energy_ranges[0]
-V0 = real_vol.strength.V0    # Base depth
-r0 = real_vol.radius.r0      # Radius parameter
-a0 = real_vol.diffuseness.a0  # Diffuseness
-
-print(f"Woods-Saxon parameters for n + Pb-208:")
-print(f"  V0 = {V0:.2f} MeV")
-print(f"  r0 = {r0:.4f} fm")
-print(f"  a0 = {a0:.4f} fm")
-print(f"\nPotential vs radius:")
-for r in [0, 2, 4, 6, 7, 8, 9, 10]:
-    V = woods_saxon(r, V0, r0, a0, A)
-    print(f"  r = {r:4.1f} fm: V = {V:8.2f} MeV")
-```
+See the [RIPL optical format](https://github.com/IAEA-NDS/RIPL-4/blob/main/optical/om-data/om-parameter-u.readme)
+for the formulas. To read the later file that adds potentials 1490 and 4490, pass its full path
+(`optical/om-summary-2026/om-parameter-u-latest.dat` relative to the data root)
+to `optical.omp.load(file_path=...)`.
 
 ## Entry Fields
 
 ### Spherical OMP
 | Field | Description |
 |-------|-------------|
-| `iref` | Reference number |
+| `iref` | Number of the potential. The references have their own numbers. |
 | `header` | Author, title, reference info |
 | `validity` | Z, A, E ranges of validity |
 | `flags` | Model type, relativistic, dispersive flags |
@@ -290,7 +282,7 @@ for r in [0, 2, 4, 6, 7, 8, 9, 10]:
 ### Coupled-Channel OMP
 | Field | Description |
 |-------|-------------|
-| `iref` | Reference number |
+| `iref` | Number of the potential. The references have their own numbers. |
 | `header` | Author, title, reference info |
 | `validity` | Z, A, E ranges of validity |
 | `flags` | Model type flags |
@@ -348,8 +340,8 @@ riplpy.load()
 pot = riplpy.get_omp(2405)
 potentials = riplpy.find_omp('n', 82, 208, E=14.0)
 irefs = riplpy.list_omps(projectile='n')
-deform = riplpy.get_deformation(94, 239)
-ref = riplpy.get_omp_reference(100)
+deforms = riplpy.get_deformations(94, 239)   # every row for Pu-239
+ref = riplpy.get_omp_reference(100)          # number in the reference list, not iref
 ```
 
 ## Physical Background

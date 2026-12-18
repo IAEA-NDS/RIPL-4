@@ -94,15 +94,15 @@ retained for backwards compatibility; loaders are tolerant to missing files.
 ## Known limitations / follow-ups
 
 - **PSFDatabase-v2024.1 partial coverage.** The reader handles the dominant
-  `# Col n:` header layout used across all 8 categories, recognises a strength
-  column heuristically, and stores raw rows. Specialised treatment of the
+  `# Col n:` header layout used across all 8 categories, recognizes a strength
+  column heuristically, and stores raw rows. Specialized treatment of the
   per-experiment metadata (analysis flags, reference resolution, multi-J
   primary gamma decompositions, etc.) is deferred. The associated
   `*.readme` files are not parsed.
 - **D1M load times.** Loading every per-Z file under `gamma/d1m/`, every
   per-nucleus file under `gamma/smlo_E1/`, etc. is slow at startup. The
   per-element / per-nucleus convenience loaders allow lazy access. A future
-  refinement could memoise these directories.
+  refinement could memoize these directories.
 - **Legacy theoretical GDR fits.** When the legacy
   `gdr-parameters-theor.dat` is absent, `db.theory_gdr` is empty. The
   D1M+QRPA per-nucleus predictions live in `db.gsf_d1m` / `db.smlo_e1` and

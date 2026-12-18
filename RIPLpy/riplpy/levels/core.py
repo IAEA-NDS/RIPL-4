@@ -47,6 +47,12 @@ class DecayMode(object):
                              # LT (less then), SY  (value from systematics)
     percent   : str   = None # Percentage decay of different decay modes
 
+    _field_info = {
+        'mode': 'Decay mode',
+        'flag': 'Qualifier for the reported branching percentage',
+        'percent': 'Decay branching percentage [%]',
+    }
+
 
 @_dataclass
 class DiscreteNuclearLevel(object):
@@ -54,7 +60,18 @@ class DiscreteNuclearLevel(object):
 
     energy     : float = None # Energy, typically in [MeV]
     spin       : float = None # Spin as a float (with sign)
-    parity     : int   = None # Either +1 or -1
+    parity     : int   = None # +1, -1, or 0 (unknown)
+
+    _field_info = {
+        'energy': 'Level excitation energy [MeV]',
+        'spin': 'Level spin',
+        'parity': 'Level parity (+1 positive, -1 negative, 0 unknown)',
+    }
+
+    @property
+    def parity_label(self) -> str:
+        """Return the displayed parity, with '?' for an unknown assignment."""
+        return {1: '+', -1: '-', 0: '?'}.get(self.parity, '?')
 
 
 @_dataclass
@@ -67,8 +84,21 @@ class DiscreteLevelInfo(DiscreteNuclearLevel):
     unc        : str   = None # Flag for an uncertain level energy
     jpistr     : str   = None # String representation of spin-parity (original spins from the ENSDF file)
     decay_modes: list  = _field(default_factory=list) # Decay modes of the level
-    shift      : str   = None # Value assigned to uncertain "X" in an ENSDF level
+    shift      : float = None # Value assigned to uncertain "X" in an ENSDF level [MeV]
     band       : int   = None # Integer assigned to band(s) to which the level is part
+    additional_bands: tuple = () # Other band assignments in the two optional columns
+
+    _field_info = {
+        'halflife': 'Level half-life [s]',
+        'num_gammas': 'Number of gamma rays de-exciting the level',
+        'jflag': 'Spin assignment flag',
+        'unc': 'Uncertain level energy flag',
+        'jpistr': 'Original spin-parity label',
+        'decay_modes': 'Other de-excitation modes',
+        'shift': 'Uncertain energy shift [MeV]',
+        'band': 'Rotational band assignment',
+        'additional_bands': 'Additional rotational band assignments',
+    }
 
     @property
     def number_decay_modes(self) -> int:
@@ -80,7 +110,7 @@ class DiscreteLevelInfo(DiscreteNuclearLevel):
 class DiscreteGamma(object):
     """An object representing a gamma-ray from a discrete nuclear level. """
 
-    to_level_number: int   = None # Final level number (unique integer in associated DiscreteLevel list)
+    to_level_number: int   = None # One-based destination level number from RIPL
     energy        : float = None # Energy, typically in [MeV]
     prob_g        : float = None # Probability that the level decays through photon (gamma ray) emission
     prob_em       : float = None # Probability of the electromagnetic transition (photon, conversion electron, pair creation)
@@ -89,3 +119,16 @@ class DiscreteGamma(object):
     cc            : float = None # Internal conversion coefficient of the transition
                                  # Pe, Pg, and ICC are in the following relation:
                                  # Pe = Pg * (1 + ICC)
+
+    _field_info = {
+        'to_level_number': 'One-based destination level number',
+        'energy': 'Transition photon energy [MeV]',
+        'prob_g': 'Photon emission probability',
+        'prob_em': 'Electromagnetic transition probability',
+        'cc': 'Internal conversion coefficient',
+    }
+
+    @property
+    def to_level_index(self) -> int | None:
+        """Return the zero-based destination index into a level scheme."""
+        return None if self.to_level_number is None else self.to_level_number - 1

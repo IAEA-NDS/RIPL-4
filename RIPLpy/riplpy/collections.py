@@ -54,8 +54,12 @@ from dataclasses import dataclass as _dataclass
 # RegEx
 import re as _re
 
+# Integer types, including those of NumPy
+from numbers import Integral as _Integral
+
 # Local Namespace
-from .elements import Elements
+from .elements import Elements, MAX_Z
+from .exceptions import ElementNotFoundError
 
 # ========================
 
@@ -121,18 +125,19 @@ class NucleusBase(Base):
 
     def __eq__(self, other) -> bool:
         """Return the equality (bool) of this object with another. """
-        return self.Z == other.Z and self.N == other.N
+        if not isinstance(other, NucleusBase):
+            return NotImplemented
+        return (self.Z == other.Z and self.N == other.N
+                and getattr(self, 'm', 0) == getattr(other, 'm', 0))
 
     def __ne__(self, other) -> bool:
         """Return the not-equality (bool) of this object with another. """
-        return not self.__eq__(other)
+        equal = self.__eq__(other)
+        return NotImplemented if equal is NotImplemented else not equal
 
     def __hash__(self) -> int:
-        """Return a unique (unsafe) hash of a NucleusBase object given the independent variables: (Z,N). 
-        
-        By default this also assumes a third component (m=0); the ground state.
-        """
-        return hash((self.Z, self.N, 0))
+        """Hash the proton number, neutron number, and isomeric state."""
+        return hash((self.Z, self.N, getattr(self, 'm', 0)))
 
     def __str__(self, ) -> str:
         """Return a string representation of the object. """
@@ -158,7 +163,7 @@ class Element(Base):
         reserved_map = {k.lower(): k for k in kwargs.keys() if k.lower() in reserved_keys}
 
         # Retrieve reserved parameters
-        z = int(kwargs.get(reserved_map.get('z'), 0))
+        z = _integer_count('Z', kwargs.get(reserved_map.get('z')))
         sym = kwargs.get(reserved_map.get('sym'))
         symbol = kwargs.get(reserved_map.get('symbol'))
         name = kwargs.get(reserved_map.get('name'))
@@ -173,7 +178,7 @@ class Element(Base):
         elif name:
             self.Z = Elements.element(name)
         else:
-            raise Exception("Element is not valid: requires 'z', 'sym', 'symbol', or 'name'.")
+            raise ValueError("Element is not valid: requires 'z', 'sym', 'symbol', or 'name'.")
 
         # Set any additional attributes from remaining kwargs
         for k in other_keys:
@@ -196,6 +201,8 @@ class Element(Base):
 
     def __lt__(self, other: object) -> bool:
         """Return true if self is strictly smaller than the given (other) object. """
+        if not isinstance(other, Element):
+            return NotImplemented
         if self.Z < other.Z:
             return True
         else:
@@ -203,11 +210,14 @@ class Element(Base):
 
     def __eq__(self, other) -> bool:
         """Return the equality (bool) of this object with another. """
+        if not isinstance(other, Element):
+            return NotImplemented
         return self.Z == other.Z
 
     def __ne__(self, other) -> bool:
         """Return the equality (bool) of this object with another. """
-        return not self.__eq__(other)
+        equal = self.__eq__(other)
+        return NotImplemented if equal is NotImplemented else not equal
 
     def __hash__(self, ) -> int:
         """Return a unique (unsafe) hash of an Element object given the independent variables, Z. """
@@ -229,7 +239,7 @@ class Element(Base):
         return f"{self.__class__.__name__}(z={self.Z})"
 
 
-@_dataclass
+@_dataclass(eq=False)
 class Nucleus(NucleusBase):
     """An object representing a nucleus defined by Z-protons and N-neutrons: (Z,N). 
 
@@ -274,17 +284,23 @@ class Nucleus(NucleusBase):
         self.Z = int(Z)
         self.N = int(N)
 
-    def __hash__(self) -> int:
-        """Return a unique (unsafe) hash of a NucleusBase object given the independent variables: (Z,N). 
-        
-        In this object we have to redefine the (unsafe) hash due to it being built of a dataclass.
-        By default this also assumes a third component (m=0); the ground state.
-        """
-        return hash((self.Z, self.N, 0))
-
     def __repr__(self, ) -> str:
         """Return a string representation of the object which can be used to initialize. """
         return f"Nucleus(z={self.Z}, n={self.N})"
+
+
+def _plain_integer(value):
+    """Convert an integer of any type, such as numpy.int64, to int. Return others as given."""
+    return int(value) if isinstance(value, _Integral) and not isinstance(value, bool) else value
+
+
+def _integer_count(name, value):
+    if value is None:
+        return None
+    integer = int(value)
+    if isinstance(value, bool) or (not isinstance(value, str) and value != integer):
+        raise ValueError(f'{name} must be an integer.')
+    return integer
 
 
 class Nuclide(NucleusBase):
@@ -319,10 +335,9 @@ class Nuclide(NucleusBase):
         sym = kwargs.get(reserved_map.get('sym'))
         name = kwargs.get(reserved_map.get('name'))
 
-        # Convert Z, N, A to integers if they are not None
-        z = int(z) if z is not None else None
-        n = int(n) if n is not None else None
-        a = int(a) if a is not None else None
+        # Preserve accepted integer strings and integral numeric values.
+        z, n, a = (_integer_count(name, value)
+                   for name, value in (('Z', z), ('N', n), ('A', a)))
 
         # Calculate Z and N based on input combinations
         if z is not None and a is not None:
@@ -353,10 +368,15 @@ class Nuclide(NucleusBase):
             self.Z = Elements.element(name)
             self.N = n
         else:
-            raise Exception("Nucleus is not valid: requires (Z, A), (Z, N), or (N, A).")
+            raise ValueError("Nucleus is not valid: requires (Z, A), (Z, N), or (N, A).")
 
-        # Sanity check on nucleus
-        assert self.Z + self.N == self.A, "Sanity check failed: Z + N != A."
+        # Two fields define the nuclide. Any others must agree with them.
+        if len(reserved_keys) > 2:
+            elements = [value for value in (symbol, sym, name) if value is not None]
+            if (z not in (None, self.Z) or n not in (None, self.N) or a not in (None, self.A)
+                    or any(Elements.element(value) != self.Z for value in elements)):
+                given = ', '.join(f'{key}={kwargs[key]!r}' for key in reserved_map.values())
+                raise ValueError(f'The nuclide fields contradict each other: {given}.')
 
         # Set any additional attributes from remaining kwargs
         for k in other_keys:
@@ -382,6 +402,63 @@ class Nuclide(NucleusBase):
         from .elements import isotope_str_to_tuple
         Z, N, A = isotope_str_to_tuple(val)
         return cls(Z=Z, N=N)
+
+    @classmethod
+    def parse(cls, selector, *, count='A'):
+        """Resolve a nucleus, isotope name, ZA code, pair, or keyed selector.
+
+        Plain pairs use mass number. For neutron number, pass count="N",
+        a ZNTuple, or a mapping such as {"sym": "Ge", "N": 36}.
+        """
+        if count not in ('A', 'N') or (
+                count == 'N' and not isinstance(selector, (tuple, list))):
+            raise ValueError('Use count="A" or count="N" to interpret a pair.')
+        selector = _plain_integer(selector)
+        if isinstance(selector, NucleusBase):
+            z, a = getattr(selector, 'Z', None), None
+            if type(z) is int and type(getattr(selector, 'N', None)) is int:
+                a = selector.A
+            if getattr(selector, 'm', 0):
+                raise ValueError('This lookup does not accept an explicit isomeric state.')
+        elif type(selector) is int or (
+                isinstance(selector, str) and _re.fullmatch(r'[0-9]+', selector.strip())):
+            z, a = divmod(int(selector), 1000)
+        elif isinstance(selector, str):
+            name = selector.strip()
+            if not _re.fullmatch(r'(?:[A-Za-z]+ *-? *[0-9]+|[0-9]+ *-? *[A-Za-z]+)', name):
+                raise ValueError('Use an isotope name such as Ge-68 or a numeric ZA code.')
+            nucleus = cls.from_string(name)
+            z, a = nucleus.Z, nucleus.A
+        else:
+            if isinstance(selector, (tuple, list)) and len(selector) == 2:
+                element, number = selector
+                selector = {
+                    'sym' if isinstance(element, str) else 'Z': element,
+                    'N' if isinstance(selector, ZNTuple) else count: number,
+                }
+            if not isinstance(selector, dict) or set(selector) not in (
+                    {'Z', 'A'}, {'Z', 'N'}, {'sym', 'A'}, {'sym', 'N'}):
+                raise ValueError('Use a pair or specify Z or sym with A or N.')
+            if 'sym' in selector:
+                symbol = selector['sym']
+                if not isinstance(symbol, str):
+                    raise ValueError('Use an element symbol or name for sym.')
+                try:
+                    z = Elements.element(symbol.strip())
+                except ElementNotFoundError as exc:
+                    raise ValueError(f'Unrecognized element {symbol!r}.') from exc
+            else:
+                z = _plain_integer(selector['Z'])
+            a = _plain_integer(selector.get('A'))
+            if 'N' in selector:
+                n = _plain_integer(selector['N'])
+                if type(z) is not int or type(n) is not int or n < 0:
+                    raise ValueError('Z and N must be integers, with N >= 0.')
+                a = z + n
+        if (type(z) is not int or not 0 <= z <= MAX_Z
+                or type(a) is not int or a < 0 or 0 < a < z):
+            raise ValueError('Use a valid proton number and mass number.')
+        return cls(Z=z, A=a)
 
     def _subset(self, kwargs: dict) -> tuple:
         """Return a tuple of two sets: 
@@ -423,7 +500,7 @@ class Nuclide(NucleusBase):
         return f"Nuclide(z={self.Z}, a={self.A})"
 
 
-@_dataclass
+@_dataclass(eq=False)
 class IsomericNucleus(Nucleus, NucleusBase):
     """An object representing a nucleus that also contains information about an isomeric state.
        
@@ -440,23 +517,6 @@ class IsomericNucleus(Nucleus, NucleusBase):
         super(IsomericNucleus, self).__post_init__()
         # We insist that states are enumerated by the natural numbers
         assert self.m > -1
-
-    def __eq__(self, other) -> bool:
-        """Return the equality (bool) of this object with another. """
-        test_Z = self.Z == other.Z
-        test_N = self.N == other.N
-        try:
-            m = getattr(other, 'm')
-        except AttributeError:
-            # Assume ground state
-            m = 0
-        test_m = self.m == m
-
-        return test_Z and test_N and test_m 
-
-    def __hash__(self) -> int:
-        """Return a unique (unsafe) hash of this object. """
-        return hash((self.Z, self.N, self.m))
 
     def __str__(self, ) -> str:
         """Return a string representation of the object.

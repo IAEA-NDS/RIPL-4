@@ -76,21 +76,25 @@ def _parse_header(line: str) -> dict | None:
 def read_ascii_file(fpath: str) -> dict:
     """Read a per-Z TLO file containing multiple nuclei."""
     d: dict = {}
-    with open(fpath, 'r', encoding='utf-8', errors='replace') as fp:
+    with _db.open_input(fpath) as fp:
         # The TLO files use CRLF line endings; readlines handles that.
-        lines = fp.readlines()
+        lines = _db.table_lines(fp)
 
     n = None
     pkt = None
     awaiting_columns = False
+    unreadable = 0
     for raw in lines:
         line = raw.rstrip('\r\n')
-        if not line.strip():
-            continue
-        header = _parse_header(line) if line.lstrip().startswith('Z=') or 'Z=' in line[:6] else None
-        if header is not None:
-            if n is not None and pkt is not None:
+        if line.lstrip().startswith('Z='):
+            if pkt is not None:
                 d[n] = pkt
+            header = _parse_header(line)
+            if header is None:
+                # The rows that follow belong to an unknown nuclide.
+                pkt = None
+                unreadable += 1
+                continue
             Z = header['Z']
             A = header['A']
             n = _c.Nuclide(Z=Z, A=A)
@@ -106,16 +110,13 @@ def read_ascii_file(fpath: str) -> dict:
             # The line right after the Z/A header is the column header text
             awaiting_columns = False
             continue
-        if pkt is None:
-            continue
-        parts = line.split()
         try:
-            energy = float(parts[0])
-        except (ValueError, IndexError):
-            continue
-        try:
-            row = [float(x) for x in parts[1:]]
+            energy, *row = map(float, line.split())
         except ValueError:
+            unreadable += 1
+            continue
+        if pkt is None:
+            unreadable += 1
             continue
         pkt['U'].append(energy)
         pkt['fE1_T'].append(row)
@@ -128,8 +129,9 @@ def read_ascii_file(fpath: str) -> dict:
         else:
             pkt['fE1'].append(None)
 
-    if n is not None and pkt is not None:
+    if pkt is not None:
         d[n] = pkt
+    _db.warn_unreadable_rows(fpath, unreadable)
     return d
 
 
@@ -137,7 +139,7 @@ class Entry(_db.PacketEntry):
     """A TLO (Triple-Lorentzian Open) E1 photon strength function entry."""
 
     _field_info = {
-        'n': 'Target nucleus',
+        'n': 'Nuclide whose photon strength is tabulated',
         'U': 'Photon-energy grid [MeV]',
         'fE1': 'E1 dipole strength function [MeV^-3]',
         'fE1_T': 'Full per-nucleus strength rows (rows = U) [MeV^-3]',
@@ -173,7 +175,7 @@ class Database(_db.NuclideDatabase):
                 try:
                     self.load(fpath)
                 except Exception as exc:  # noqa: BLE001
-                    _logger.debug(f"Failed to parse TLO file {fpath}: {exc}")
+                    _db.warn_unreadable_file(fpath, exc)
 
 
 def load(directory: str = None, file_path: str = None) -> Database:
@@ -196,6 +198,6 @@ def load_element(Z: int, directory: str = None) -> Database:
     fpath = _os.path.join(directory, local_data_dir, f"FE1_z{Z:03d}.dat")
     if _os.path.exists(fpath):
         db.load(fpath)
-    else:
+    elif not _db.warn_if_published_missing(fpath):
         _logger.warning(f"TLO file not found: {fpath}")
     return db
